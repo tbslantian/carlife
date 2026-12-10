@@ -32,6 +32,15 @@ This project's Swift application and new protocol implementation are distributed
 
 ## Other research references
 
+### DiPlay / xcertplay receiver engineering
+
+- Repository: https://github.com/shihabal3amri/DiPlay
+- Reviewed revision: `bf1238ee49dde1f23dd0b8ced1f46893107095f8`.
+- Upstream receiver is based on xcertplay by shilapi, licensed under GPL version 3; DiPlay contributors retain their source attribution. The upstream license is included in `LICENSES/DiPlay-GPL-3.0.txt`.
+- The `BacklogRecovery` policy in `App/Media/H264Decoder.swift` is a Swift adaptation of `shared/src/main/java/com/shilapi/xcertplay/media/VideoBacklogRecovery.kt`. Its original GPL-3.0 provenance is retained here; this combined application is distributed under AGPL-3.0-only.
+- `VideoStats.kt`, `CarPlayController.kt`, `ExistingWifiManager.kt`, and `BoundedDiagnosticWriter.kt` informed the new video metrics, unsent MOVE coalescing, connection-path observation, and bounded diagnostic writer. Their platform/protocol code is not transplanted.
+- No DiPlay CarPlay/iAP2/AirPlay protocol implementation, accessory credentials, signing assets, Apple icons, or BYD resources are included.
+
 - https://github.com/SadykovIV/HSD-HeadUnit-Emulator — native LAN role, channel and discovery documentation.
 - https://github.com/HUSTer2013/CarPToCarL-Samsung — Samsung-specific compatibility notes; not evidence of S26 Ultra support.
 - https://github.com/MeshHun/carlife_pc_tool — read to cross-check roles and ports only. No code or documentation from this noncommercial project is included in this implementation.

@@ -14,6 +14,9 @@ final class TCPChannelClient {
     var onLog: ((String) -> Void)?
     var onTraffic: ((Int, Int) -> Void)?
     var onChannelState: ((CarLifeChannel, String) -> Void)?
+    /// Cumulative replaced MOVE packets and unsent touch packets for this session.
+    /// Updates are coalesced to avoid driving the UI at the touch sampling rate.
+    var onTouchQueueStats: ((Int, Int) -> Void)?
 
     private let queue: DispatchQueue
     private var links: [CarLifeChannel: ChannelLink] = [:]
@@ -25,6 +28,12 @@ final class TCPChannelClient {
     private var timeout: DispatchWorkItem?
     private var timeoutGeneration = UUID()
     private var host = ""
+    private var networkMonitor: ConnectionNetworkMonitor?
+    private var coalescedTouchMoves = 0
+    private var touchStatsUpdate: DispatchWorkItem?
+    private var lastTouchStats: (coalesced: Int, pending: Int)?
+    private let maximumQueuedBytes = 512 * 1024
+    private let maximumPendingTouchPackets = 256
 
     init(queue: DispatchQueue) { self.queue = queue }
 
@@ -32,6 +41,8 @@ final class TCPChannelClient {
         dispatchPrecondition(condition: .onQueue(queue))
         stop()
         active = true
+        coalescedTouchMoves = 0
+        publishTouchStats()
         self.host = host
         let run = generation
         required = Set(CarLifeChannel.allCases.filter { includeDataChannel || $0 != .data })
@@ -66,6 +77,7 @@ final class TCPChannelClient {
                 self.onLog?("TCP \(channel) \(self.host):\(channel.port) 已连接（\(self.ready.count)/\(self.required.count)）")
                 self.receive(link, run: run)
                 if channel == .command {
+                    self.monitorNetwork(connection: link.connection, run: run)
                     self.armTimeout(run: run)
                     for next in self.required.sorted(by: { $0.rawValue < $1.rawValue }) where next != .command {
                         self.open(next, run: run)
@@ -120,10 +132,16 @@ final class TCPChannelClient {
 
     func send(_ frame: CarLifeFrame) {
         dispatchPrecondition(condition: .onQueue(queue))
+        // Keys and other control packets use the same ordered queue as touch
+        // events. They form a barrier that a later MOVE may not replace.
+        if frame.channel == .touch {
+            sendTouch(frame, isMove: false)
+            return
+        }
         guard active, ready.contains(frame.channel), let link = links[frame.channel] else { return }
         do {
             let data = try CarLifeFrameCodec.encode(frame)
-            guard link.queuedBytes + data.count <= 512 * 1024 else {
+            guard link.queuedBytes + data.count <= maximumQueuedBytes else {
                 onChannelState?(frame.channel, "failed: 发送队列积压")
                 fail("发送队列积压：\(frame.channel)", mayRetry: false)
                 return
@@ -146,6 +164,92 @@ final class TCPChannelClient {
         }
     }
 
+    /// Only unsent, consecutive MOVE packets may be replaced. A DOWN, UP,
+    /// CANCEL, key or any other control packet is always an ordering barrier.
+    func sendTouch(_ frame: CarLifeFrame, isMove: Bool) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard frame.channel == .touch else {
+            send(frame)
+            return
+        }
+        guard active, ready.contains(.touch), let link = links[.touch] else { return }
+        do {
+            let data = try CarLifeFrameCodec.encode(frame)
+            let replacementBytes = isMove && link.pendingTouch.last?.isMove == true
+                ? (link.pendingTouch.last?.data.count ?? 0) : 0
+            guard link.queuedBytes - replacementBytes + data.count <= maximumQueuedBytes,
+                  replacementBytes > 0 || link.pendingTouch.count < maximumPendingTouchPackets else {
+                onChannelState?(.touch, "failed: 触控发送队列积压")
+                fail("触控发送队列积压，已断开以避免延迟操作继续执行", mayRetry: false)
+                return
+            }
+            let packet = PendingTouchPacket(data: data, isMove: isMove)
+            if replacementBytes > 0 {
+                link.pendingTouch[link.pendingTouch.count - 1] = packet
+                link.queuedBytes += data.count - replacementBytes
+                coalescedTouchMoves += 1
+            } else {
+                link.pendingTouch.append(packet)
+                link.queuedBytes += data.count
+            }
+            pumpTouch(link, run: generation)
+            scheduleTouchStats()
+        } catch {
+            onChannelState?(.touch, "failed: 触控报文编码失败")
+            fail(error.localizedDescription, mayRetry: false)
+        }
+    }
+
+    private func pumpTouch(_ link: ChannelLink, run: UUID) {
+        guard active, generation == run, !link.touchSendInFlight,
+              !link.pendingTouch.isEmpty else { return }
+        let packet = link.pendingTouch.removeFirst()
+        link.touchSendInFlight = true
+        link.connection.send(content: packet.data, completion: .contentProcessed { [weak self, weak link] error in
+            guard let self, let link, self.active, self.generation == run else { return }
+            link.touchSendInFlight = false
+            link.queuedBytes -= packet.data.count
+            if let error {
+                let diagnosis = ConnectionDiagnosis(error: error, established: self.didBecomeReady)
+                self.onChannelState?(.touch, "failed: \(diagnosis.summary)")
+                self.fail(self.errorMessage(diagnosis, channel: .touch, operation: "发送"), mayRetry: diagnosis.mayRetry)
+                return
+            }
+            self.onTraffic?(0, packet.data.count)
+            self.pumpTouch(link, run: run)
+            self.scheduleTouchStats()
+        })
+    }
+
+    private func scheduleTouchStats() {
+        guard touchStatsUpdate == nil else { return }
+        let run = generation
+        let update = DispatchWorkItem { [weak self] in
+            guard let self, self.active, self.generation == run else { return }
+            self.touchStatsUpdate = nil
+            self.publishTouchStats()
+        }
+        touchStatsUpdate = update
+        queue.asyncAfter(deadline: .now() + .milliseconds(250), execute: update)
+    }
+
+    private func publishTouchStats() {
+        let pending = links[.touch]?.pendingTouch.count ?? 0
+        if lastTouchStats?.coalesced != coalescedTouchMoves || lastTouchStats?.pending != pending {
+            lastTouchStats = (coalescedTouchMoves, pending)
+            onTouchQueueStats?(coalescedTouchMoves, pending)
+        }
+    }
+
+    private func monitorNetwork(connection: NWConnection, run: UUID) {
+        let monitor = ConnectionNetworkMonitor(queue: queue)
+        networkMonitor = monitor
+        monitor.start(connection: connection) { [weak self] reason in
+            guard let self, self.active, self.generation == run else { return }
+            self.fail("局域网连接已变化：\(reason)。需要重新建立 CarLife 会话（手机 IP 变化时请重新填写）。", mayRetry: true)
+        }
+    }
+
     func stop() {
         dispatchPrecondition(condition: .onQueue(queue))
         active = false
@@ -153,13 +257,19 @@ final class TCPChannelClient {
         timeoutGeneration = UUID()
         timeout?.cancel()
         timeout = nil
+        networkMonitor?.stop()
+        networkMonitor = nil
+        touchStatsUpdate?.cancel()
+        touchStatsUpdate = nil
         let oldLinks = links
         links.removeAll()
         ready.removeAll()
         required.removeAll()
         didBecomeReady = false
+        publishTouchStats()
         for link in oldLinks.values {
             link.connection.stateUpdateHandler = nil
+            link.connection.pathUpdateHandler = nil
             link.connection.cancel()
         }
     }
@@ -211,11 +321,18 @@ private final class ChannelLink {
     var parser: CarLifeFrameParser
     var queuedBytes = 0
     var lastWaitingMessage: String?
+    var pendingTouch: [PendingTouchPacket] = []
+    var touchSendInFlight = false
     init(channel: CarLifeChannel, connection: NWConnection) {
         self.channel = channel
         self.connection = connection
         self.parser = CarLifeFrameParser(channel: channel)
     }
+}
+
+private struct PendingTouchPacket {
+    let data: Data
+    let isMove: Bool
 }
 
 /// Error codes describe the failed operation, not the identity or configuration

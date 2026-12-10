@@ -5,7 +5,18 @@ import Foundation
 final class DiagnosticLog {
     private let queue = DispatchQueue(label: "CarLifePad.diagnostics", qos: .utility)
     private let maximumBytes = 512 * 1024
+    private let maximumPendingEntries = 64
+    private let lock = NSLock()
+    private var pending: [String] = []
+    private var writerScheduled = false
+    private var droppedEntries = 0
     private let directory: URL
+
+    var droppedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return droppedEntries
+    }
 
     init() {
         directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -13,7 +24,39 @@ final class DiagnosticLog {
     }
 
     func append(_ text: String) {
-        queue.async {
+        let bounded = String(text.prefix(2048))
+        lock.lock()
+        if pending.count == maximumPendingEntries {
+            pending.removeFirst()
+            droppedEntries += 1
+        }
+        pending.append(bounded)
+        if !writerScheduled {
+            writerScheduled = true
+            queue.async { [self] in drainPendingEntries() }
+        }
+        lock.unlock()
+    }
+
+    /// A slow disk cannot accumulate unbounded GCD work or block the receiver.
+    /// Following DiPlay's bounded diagnostic writer, only pending log entries
+    /// can be replaced under pressure; transport and media data are untouched.
+    private func drainPendingEntries() {
+        while true {
+            lock.lock()
+            guard !pending.isEmpty else {
+                writerScheduled = false
+                lock.unlock()
+                return
+            }
+            let batch = pending
+            pending.removeAll(keepingCapacity: true)
+            lock.unlock()
+            for text in batch { writeEntry(text) }
+        }
+    }
+
+    private func writeEntry(_ text: String) {
             do {
                 try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
                 var directory = self.directory
@@ -30,7 +73,7 @@ final class DiagnosticLog {
                     try FileManager.default.moveItem(at: current, to: previous)
                 }
                 let timestamp = ISO8601DateFormatter().string(from: Date())
-                let bytes = Data("\(timestamp) \(text.prefix(4096))\n".utf8)
+                let bytes = Data("\(timestamp) \(text)\n".utf8)
                 if !FileManager.default.fileExists(atPath: current.path) {
                     try bytes.write(to: current, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 } else {
@@ -42,13 +85,12 @@ final class DiagnosticLog {
             } catch {
                 // A logging failure must not terminate a projection session.
             }
-        }
     }
 
     func export(completion: @escaping (Result<URL, Error>) -> Void) {
         queue.async {
             do {
-                var bytes = Data("CarLifePad diagnostics — unverified Samsung compatibility\n".utf8)
+                var bytes = Data("CarLifePad diagnostics — current device session\nDropped pending log entries: \(self.droppedCount)\n".utf8)
                 for name in ["previous.log", "current.log"] {
                     if let data = try? Data(contentsOf: self.directory.appendingPathComponent(name)) { bytes.append(data) }
                 }

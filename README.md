@@ -1,9 +1,9 @@
 # CarLifePad
 
-Swift 原生 iPad 车机接收端实验工程。用 Windows 编辑源码，通过 Mac 上的 Xcode 编译、签名和安装。
+Swift 原生 iPad 车机接收端实验工程。用 Windows 编辑源码，通过 GitHub Actions 只编译 IPA，签名后安装；也可使用 Mac 上的 Xcode。
 
-**当前是 CarLife 1.0 的可联调实现，尚未完成 iPad 首帧与触控的完整真机验证。**
-实机已验证：三星车联 3.2.00.38 / 百度 CarLife 8.6.6，在完成原生组件授权并启动服务后，Windows 受控接收端完成六通道、鉴权结果确认、功能配置、1280×720 视频协商并收到 H.264 首包。0.2.1 将同一握手顺序接入 iPad。手机必须先启动原生 CarLife 服务；仅连接热点不会启动它。挑战响应鉴权与 RSA/AES 内容加密仍未实现，拒绝结果不会作为成功放行。
+**0.2.1 已在三星 SM-S9080 与 iPad 完成实际画面和触控验证；0.2.2 加入自动全屏及诊断、稳定性改进。**
+实机版本：三星车联 3.2.00.38 / 百度 CarLife 8.6.6、iPadOS 26.7.1。家用局域网联调通过六通道、鉴权、1280×720 视频显示，用户确认点击、滑动和返回正常。手机必须先启动原生 CarLife 服务；仅连接热点不会启动它。此结果限于上述设备组合，0.2.2 的新增行为需要安装后复核。挑战响应鉴权与 RSA/AES 内容加密仍未实现，拒绝结果不会作为成功放行。
 
 ## 已实现
 
@@ -19,6 +19,7 @@ Swift 原生 iPad 车机接收端实验工程。用 Windows 编辑源码，通�
 - 0.1.1：先检查 CMD 7240、区分拒绝/超时、显示本机地址、防止误填 iPad IP、发现计数与独立超时、手机端诊断脚本。
 - 0.2.0：iPad 前台局域网调试网页/HTTP 接口、Windows 实时日志客户端、手机无线 ADB 配对和诊断工具。
 - 0.2.1：修正数字开发渠道格式，解析真实 bool 鉴权结果；三星模式按鉴权确认 → 功能配置 → 视频初始化的实测顺序执行。
+- 0.2.2：连接出画后自动全屏、浮动控制入口；触控 MOVE 合并、网络路径变化处理、视频积压恢复、分阶段性能统计和有界日志写入。实现说明见 [全屏与接收端改进](docs/RECEIVER_IMPROVEMENTS.md)。
 - Python 模拟手机及人工合成的 H.264 测试片，可独立检查出画和触控链路。
 
 ## 在 Mac 上开始
@@ -27,11 +28,11 @@ Swift 原生 iPad 车机接收端实验工程。用 Windows 编辑源码，通�
 
 ```sh
 cd /你的路径/CarLife+
-bash Tools/check_on_mac.sh
+python3 Tools/generate_project.py
 open CarLifePad.xcodeproj
 ```
 
-脚本依次检查工程、运行协议单元测试和视频解析测试、编译 iPad 模拟器版本。首次构建需要联网获取 SwiftProtobuf。正常编译不需要安装 `protoc`、CocoaPods 或 XcodeGen。
+以上命令生成并打开工程，不运行测试。首次构建需要联网获取 SwiftProtobuf。正常编译不需要安装 `protoc`、CocoaPods 或 XcodeGen。`Tools/check_on_mac.sh` 是包含测试的另一个可选检查脚本，不属于 GitHub 编译流程。
 
 在 Xcode 中选择自己的 Team、唯一 Bundle ID 和真实 iPad，运行安装。完整步骤见 [Mac 编译与签名](docs/MAC_BUILD.md)。
 
@@ -92,7 +93,7 @@ docs/                         构建、协议边界与测试记录
 
 ## 验证状态
 
-Windows 已完成：Swift 语法解析、PBX 工程结构验证、模拟手机的真实 TCP 握手/视频/输入回传测试、合成 H.264 素材有效性检查。协议包附带 XCTest，但本环境无 Swift/Xcode，**尚未执行 Swift 类型检查、Xcode 编译或 iPad/S26U 真机测试**。请在 Mac 运行上述检查脚本。
+0.2.1 已通过 GitHub Xcode 归档编译，并在上述三星手机与 iPad 上完成显示及触控联调；Windows 同时读取 iPad 调试接口和手机无线 ADB。S26 Ultra、音频路由及长时间稳定性尚未验证。0.2.2 保持 GitHub 只编译、不执行自动化测试；版本相关的编译与实机记录见 [验证记录](docs/VALIDATION.md)。
 
 ## 来源与许可
 

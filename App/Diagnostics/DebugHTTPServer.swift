@@ -249,6 +249,7 @@ final class DebugHTTPServer {
     <h1>CarLifePad 局域网调试</h1><p>只读状态与日志 · iPad 保持前台 · 电脑与 iPad 连接同一局域网<br>访问令牌只用于本页当前会话；关闭 iPad 调试后失效。接口使用局域网 HTTP，请仅在可信网络使用。</p>
     <section><label for="token">iPad 显示的访问令牌</label><div class="row" style="margin-top:10px"><input id="token" type="password" maxlength="128" autocomplete="off" spellcheck="false" placeholder="粘贴令牌"><button id="connect">连接 / 刷新</button><button id="export" class="secondary">下载诊断 JSON</button></div><p id="notice">填入令牌后连接。</p></section>
     <section><div class="cards"><div class="card"><span>连接阶段</span><strong id="phase">—</strong></div><div class="card"><span>接收字节</span><strong id="received">—</strong></div><div class="card"><span>视频包 / 解码帧</span><strong id="frames">—</strong></div><div class="card"><span>协商画面</span><strong id="resolution">—</strong></div></div><p id="message">等待状态。</p><details><summary>完整状态 JSON</summary><pre id="status">{}</pre></details></section>
+    <section><div class="cards"><div class="card"><span>接收 / 解码 FPS</span><strong id="fps">—</strong></div><div class="card"><span>解码耗时 P50 / P90</span><strong id="latency">—</strong></div><div class="card"><span>等待 / 解码中帧数</span><strong id="queue">—</strong></div><div class="card"><span>最长排队耗时</span><strong id="queueAge">—</strong></div><div class="card"><span>解码恢复 / 错误</span><strong id="recoveries">—</strong></div><div class="card"><span>提交显示 / 替换待显示帧</span><strong id="display">—</strong></div><div class="card"><span>合并滑动 / 待发送事件</span><strong id="touch">—</strong></div><div class="card"><span>丢弃的待写日志</span><strong id="droppedLogs">—</strong></div></div><p>FPS 为最近采样窗口的速率。解码耗时为提交解码到输出的本地耗时；提交显示计数不代表物理屏幕刷新次数。静止画面不一定持续产生新帧。</p></section>
     <section><div class="row"><strong>实时日志</strong><span style="color:#a8bad1">每秒刷新，最多保留最近 500 条</span></div><pre id="logs" aria-live="off">等待日志。</pre></section>
     <script>
     (() => {
@@ -279,6 +280,16 @@ final class DebugHTTPServer {
         byID("frames").textContent = String(value.videoPackets ?? "—") + " / " + String(value.decodedFrames ?? "—");
         byID("resolution").textContent = value.width && value.height ? value.width + " × " + value.height : "—";
         byID("message").textContent = String(value.message ?? "");
+        const video = value.videoStatistics || {}, display = value.displayStatistics || {}, touch = value.touchStatistics || {};
+        const number = (n, digits = 0) => typeof n === "number" && Number.isFinite(n) ? n.toFixed(digits) : "—";
+        byID("fps").textContent = number(video.inputFPS, 1) + " / " + number(video.decodedFPS, 1);
+        byID("latency").textContent = number(video.decodeP50Milliseconds, 1) + " / " + number(video.decodeP90Milliseconds, 1) + " ms";
+        byID("queue").textContent = number(video.queuedFrames) + " / " + number(video.inFlightFrames);
+        byID("queueAge").textContent = number(video.maxQueueWaitMilliseconds, 1) + " ms";
+        byID("recoveries").textContent = number(video.recoveries) + " / " + number(video.decodeErrors);
+        byID("display").textContent = number(display.submittedFrames) + " / " + number(display.replacedFrames);
+        byID("touch").textContent = number(touch.coalescedMoves) + " / " + number(touch.pendingEvents);
+        byID("droppedLogs").textContent = number(value.droppedDiagnosticEntries);
         byID("status").textContent = JSON.stringify(data, null, 2);
       }
       async function poll(run) {

@@ -5,44 +5,39 @@ import UIKit
 @MainActor
 struct ContentView: View {
     @ObservedObject var model: ReceiverModel
-    @State private var showControls = true
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var isPhoneIPFocused: Bool
+    @State private var showControls = false
+    @State private var controlsDismissTask: Task<Void, Never>?
+
+    private var isStreaming: Bool { model.snapshot.phase == .streaming }
+    private var isPresentingSheet: Bool { model.showDiagnostics || model.exportURL != nil }
+    private var isImmersive: Bool { isStreaming && !isPresentingSheet }
 
     var body: some View {
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
             ProjectionSurface(surface: model.projectionView)
                 .ignoresSafeArea()
-            if model.snapshot.phase != .streaming {
+            if !isStreaming {
                 setupPanel
-            } else {
-                VStack {
-                    HStack {
-                        Label("CarLifePad", systemImage: "car.side.fill")
-                            .font(.headline)
-                        Circle().fill(.green).frame(width: 7, height: 7)
-                        Text("\(model.snapshot.width) × \(model.snapshot.height)")
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        Spacer()
-                        Button { showControls.toggle() } label: {
-                            Image(systemName: showControls ? "chevron.up" : "slider.horizontal.3")
-                                .frame(width: 44, height: 44)
-                        }
-                    }
-                    if showControls {
-                        HStack(spacing: 16) {
-                            Button(action: model.back) { Label("返回", systemImage: "arrow.uturn.backward") }
-                            Button(action: model.home) { Label("主页", systemImage: "house") }
-                            Spacer()
-                            Button { model.showDiagnostics = true } label: { Label("日志", systemImage: "waveform.path.ecg") }
-                            Button(role: .destructive, action: model.disconnect) { Label("断开", systemImage: "xmark.circle") }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-                .padding(.horizontal, 20).padding(.bottom, 12)
-                .background(.ultraThinMaterial)
             }
         }
+        // Keep a single persistent projection surface. Only the floating button
+        // and its panel receive local taps; the rest stays available to UITouch.
+        .overlay(alignment: .topTrailing) {
+            if isStreaming {
+                projectionControls.padding(.top, 12).padding(.trailing, 20)
+            }
+        }
+        .statusBar(hidden: isImmersive)
+        .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
+        .onAppear { updateProjectionAppearance() }
+        .onChange(of: model.snapshot.phase) { _ in updateProjectionAppearance() }
+        .onChange(of: model.showDiagnostics) { _ in scheduleControlsDismissal() }
+        .onChange(of: model.exportURL) { _ in scheduleControlsDismissal() }
+        .onChange(of: scenePhase) { _ in scheduleControlsDismissal() }
+        .onDisappear { cancelControlsDismissal() }
         .sheet(isPresented: $model.showDiagnostics) { diagnosticsPanel }
         .sheet(isPresented: Binding(get: { model.exportURL != nil }, set: { if !$0 { model.exportURL = nil } })) {
             if let url = model.exportURL { ShareSheet(items: [url]) }
@@ -50,6 +45,110 @@ struct ContentView: View {
         .alert("日志导出失败", isPresented: Binding(get: { model.exportError != nil }, set: { if !$0 { model.exportError = nil } })) {
             Button("好") { model.exportError = nil }
         } message: { Text(model.exportError ?? "") }
+    }
+
+    private var projectionControls: some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
+                scheduleControlsDismissal()
+            } label: {
+                Image(systemName: showControls ? "xmark" : "slider.horizontal.3")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 48, height: 48)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .opacity(showControls ? 1 : 0.65)
+            .accessibilityLabel(showControls ? "收起车联控制" : "打开车联控制")
+            .accessibilityHint("显示返回、主页、日志和断开连接按钮")
+            .accessibilityIdentifier("projectionControls")
+
+            if showControls {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        Circle().fill(.green).frame(width: 7, height: 7)
+                        Text("已连接 CarLife").font(.headline)
+                    }
+                    Text("\(model.snapshot.width) × \(model.snapshot.height) · 等比例显示")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Button {
+                            model.back()
+                            scheduleControlsDismissal()
+                        } label: {
+                            Label("返回", systemImage: "arrow.uturn.backward")
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                        }
+                        Button {
+                            model.home()
+                            scheduleControlsDismissal()
+                        } label: {
+                            Label("主页", systemImage: "house")
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                        }
+                    }
+                    Button {
+                        cancelControlsDismissal()
+                        model.showDiagnostics = true
+                    } label: {
+                        Label("诊断日志", systemImage: "waveform.path.ecg")
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                    }
+                    Button {
+                        hideControls()
+                    } label: {
+                        Label("收起控制 · 全屏显示", systemImage: "arrow.up.left.and.arrow.down.right")
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                    }
+                    Button(role: .destructive) {
+                        hideControls()
+                        model.disconnect()
+                    } label: {
+                        Label("断开连接", systemImage: "xmark.circle")
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .padding(16)
+                .frame(width: 292)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                .transition(.opacity.combined(with: .move(edge: .trailing)))
+            }
+        }
+    }
+
+    private func updateProjectionAppearance() {
+        hideControls()
+        if isStreaming { dismissKeyboard() }
+    }
+
+    private func dismissKeyboard() {
+        isPhoneIPFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func hideControls() {
+        cancelControlsDismissal()
+        withAnimation(.easeInOut(duration: 0.18)) { showControls = false }
+    }
+
+    private func cancelControlsDismissal() {
+        controlsDismissTask?.cancel()
+        controlsDismissTask = nil
+    }
+
+    private func scheduleControlsDismissal() {
+        cancelControlsDismissal()
+        guard isStreaming, showControls, !isPresentingSheet, scenePhase == .active,
+              !UIAccessibility.isVoiceOverRunning else { return }
+        controlsDismissTask = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 5_000_000_000) }
+            catch { return }
+            guard !Task.isCancelled, isStreaming, !isPresentingSheet else { return }
+            hideControls()
+        }
     }
 
     private var setupPanel: some View {
@@ -96,6 +195,7 @@ struct ContentView: View {
                     TextField("手机 IPv4 地址", text: $model.phoneIP)
                         .keyboardType(.decimalPad).textInputAutocapitalization(.never)
                         .autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        .focused($isPhoneIPFocused)
                         .accessibilityIdentifier("phoneIP")
                     if model.isDiscovering {
                         Button("停止发现", action: model.stopDiscovery).disabled(model.busy)
@@ -124,7 +224,10 @@ struct ContentView: View {
                     Toggle("断线重试（最多 3 次）", isOn: $model.autoReconnect)
                 }.font(.subheadline).disabled(model.busy)
                 HStack(spacing: 14) {
-                    Button(action: model.connect) { Label("连接手机", systemImage: "link").frame(minWidth: 120) }
+                    Button {
+                        dismissKeyboard()
+                        model.connect()
+                    } label: { Label("连接手机", systemImage: "link").frame(minWidth: 120) }
                         .buttonStyle(.borderedProminent).disabled(model.busy)
                         .accessibilityIdentifier("connectPhone")
                     if model.busy {
@@ -134,7 +237,7 @@ struct ContentView: View {
                     Button("诊断日志") { model.showDiagnostics = true }
                 }
                 DebugConnectionPanel(model: model)
-                Text("使用三星 CarLife 1.0 协商流程。手机需先启动原生 CarLife 服务；已连接的蓝牙设备、首次使用同意页面会影响启动。iPad 显示与触控仍需实机验证，音频路由另测。")
+                Text("当前已在三星 SM-S9080 与 iPad 验证视频、点击、滑动和返回。手机需先启动原生 CarLife 服务；已连接的蓝牙设备、首次使用同意页面会影响启动。连接成功后自动全屏，点右上角悬浮按钮打开控制。画面保持原比例，音频路由与其他手机版本仍需验证。")
                     .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -150,6 +253,12 @@ struct ContentView: View {
                 DebugConnectionPanel(model: model).padding(.horizontal)
                 Text("接收 \(model.snapshot.receivedBytes) B · 发送 \(model.snapshot.sentBytes) B · 视频包 \(model.snapshot.videoPackets) · 解码帧 \(model.snapshot.decodedFrames)")
                     .font(.caption.monospacedDigit()).padding(.horizontal)
+                Text(String(format: "收流 %.1f / 解码 %.1f FPS · 解码 P50 %.1f / P90 %.1f ms",
+                            model.snapshot.video.inputFPS, model.snapshot.video.decodedFPS,
+                            model.snapshot.video.decodeP50Milliseconds, model.snapshot.video.decodeP90Milliseconds))
+                    .font(.caption.monospacedDigit()).padding(.horizontal)
+                Text("视频排队 \(model.snapshot.video.queuedFrames) 帧 / \(model.snapshot.video.queuedBytes) B · 解码中 \(model.snapshot.video.inFlightFrames) · 恢复 \(model.snapshot.video.recoveries) · 丢帧 \(model.snapshot.video.droppedFrames) · 解码错误 \(model.snapshot.video.decodeErrors) · 触控合并 \(model.snapshot.coalescedTouchMoves) / 待发 \(model.snapshot.pendingTouchEvents)")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.horizontal)
                 Text("先连接 CMD 7240；成功后连接媒体与触控通道。连接被拒绝时，需先核对手机地址和服务监听状态。")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
                 ScrollView {
@@ -159,6 +268,8 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("连接诊断")
+            .statusBar(hidden: false)
+            .persistentSystemOverlays(.automatic)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { model.showDiagnostics = false } }
                 ToolbarItem(placement: .primaryAction) {

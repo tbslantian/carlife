@@ -8,12 +8,17 @@ import CoreVideo
 /// image is safe here because H.264 reference decoding has already completed.
 @MainActor
 final class H264VideoView: UIView {
+    /// Counts submission to AVSampleBufferDisplayLayer, not physical screen refreshes.
+    var onSubmittedFrame: (() -> Void)?
+    var onReplacedFrame: (() -> Void)?
+    var onDisplayFailure: ((String) -> Void)?
     private let sampleLayer = AVSampleBufferDisplayLayer()
     private var format: CMVideoFormatDescription?
     private var formatPixelType: OSType?
     private var pendingSample: CMSampleBuffer?
     private var retryScheduled = false
     private var generation: UInt64 = 0
+    private var reportedFailure = false
     private(set) var imageSize: CGSize = .zero
 
     var videoContentRect: CGRect {
@@ -74,6 +79,7 @@ final class H264VideoView: UIView {
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
             attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
         }
+        if pendingSample != nil { onReplacedFrame?() }
         pendingSample = sample
         drainLatestFrame()
     }
@@ -85,17 +91,26 @@ final class H264VideoView: UIView {
         format = nil
         formatPixelType = nil
         imageSize = .zero
+        reportedFailure = false
         sampleLayer.flushAndRemoveImage()
     }
 
     private func drainLatestFrame() {
         guard let sample = pendingSample else { return }
         if sampleLayer.status == .failed || sampleLayer.requiresFlushToResumeDecoding {
+            if !reportedFailure {
+                reportedFailure = true
+                // Report a numeric code only; framework error messages may carry context.
+                let code = (sampleLayer.error as NSError?)?.code ?? 0
+                onDisplayFailure?("显示层重置（错误码 \(code)）")
+            }
             sampleLayer.flush()
         }
         if sampleLayer.isReadyForMoreMediaData {
             pendingSample = nil
             sampleLayer.enqueue(sample)
+            if sampleLayer.status != .failed { reportedFailure = false }
+            onSubmittedFrame?()
         } else if !retryScheduled {
             retryScheduled = true
             let scheduledGeneration = generation

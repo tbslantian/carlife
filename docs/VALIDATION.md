@@ -1,6 +1,20 @@
 # Validation record — 2026-12-10
 
-## Executed on Windows
+## Latest physical-device result: 0.2.1 (build 4)
+
+- iPad debug HTTP confirmed installed app 0.2.1 (4), iPadOS 26.7.1; phone wireless ADB identified SM-S9080. Both devices used the same home LAN.
+- After the official Samsung WLAN connection Activity started the native CarLife service, all six iPad TCP channels connected. Protocol version, bool authentication result, feature exchange and 1280×720 video setup succeeded.
+- iPad decoded frames grew from 1089 to 1427 during a 25-second observation, with all channels connected. User confirmed the visible CarLife picture and successful tapping, swiping and Back on the iPad.
+- Before native service startup, iPad received CMD 7240 ECONNREFUSED and did not begin a handshake. Reinstalling or changing video resolution was not needed to resolve that attempt.
+- This is a limited validation of that device pair. Audio routing, longer stability and S26 Ultra remain unverified.
+
+## 0.2.2 changes and validation boundary
+
+- Automatic immersive video with a floating controls panel, bounded MOVE coalescing, network-path change handling, bounded diagnostic writes and video pipeline metrics/recovery are new in this version.
+- Source/project/plist checks run locally. GitHub Actions archives with Xcode only; no automated tests run for this change. See the exact build result in the repository's Actions tab.
+- New full-screen behavior, network changes and backlog recovery require another physical iPad check after installation. Earlier 0.2.1 success does not validate the new behavior.
+
+## Initial baseline checks executed on Windows
 
 - `python Tools/check_swift_syntax.py`: 21 Swift files parse with no tree-sitter ERROR or missing nodes. This is syntax-only, not Swift compiler validation.
 - `python Tools/verify_project.py`: all 12 App Swift files are referenced and compiled by the generated project; all 43 PBX objects, local package links, Info.plist and shared scheme are consistent.
@@ -10,7 +24,7 @@
 
 Fixture SHA-256: `34c1311a416f531e1a026272be74b0371b970b046d6718774eb9d9374d86b024`.
 
-## Included, but requires a Mac
+## Optional checks included in the initial source
 
 - 22 XCTest cases in CarLifeCore: 6 frame parser tests and 16 session tests.
 - `Tests/AnnexBTests/main.swift`: pure Foundation parser smoke test, compiled by `Tools/check_on_mac.sh`.
@@ -18,12 +32,12 @@ Fixture SHA-256: `34c1311a416f531e1a026272be74b0371b970b046d6718774eb9d9374d86b0
 - VideoToolbox hardware decoding and physical iPad touch behavior.
 - Real S26 Ultra discovery, handshake, video, touch and Bluetooth sound routing.
 
-Run `bash Tools/check_on_mac.sh` before device testing. Keep its complete output if a compiler error occurs. The app uses public Apple frameworks and has no private CarPlay or MFi identity dependency.
+`bash Tools/check_on_mac.sh` explicitly runs the optional tests as well as a build; it is not part of the user's compile-only GitHub workflow. The app uses public Apple frameworks and has no private CarPlay or MFi identity dependency.
 
 ## Current limitations
 
-- Legacy CarLife 1.0 only; modern authentication and encryption explicitly fail.
-- Actual Samsung compatibility has not been established.
+- CarLife 1.0 with the tested Samsung bool authentication/profile; other challenge-response and encrypted modes explicitly fail.
+- Samsung compatibility is limited to the tested SM-S9080/software combination above.
 - Requires one complete Annex B access unit per CarLife video payload; supports one active SPS/PPS pair.
 - Single-pointer touch, foreground-only session; no microphone, media playback, voice-assistant or call implementation.
 - Automatic discovery may need correctly provisioned multicast permission; manual IP is the default path.

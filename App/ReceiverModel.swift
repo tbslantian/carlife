@@ -29,6 +29,9 @@ final class ReceiverModel: ObservableObject {
     private let mailbox = LatestFrameMailbox()
     private let debugServer = DebugHTTPServer()
     private var backgrounded = false
+    private var submittedDisplayFrames = 0
+    private var replacedDisplayFrames = 0
+    private var displayRecoveries = 0
 
     var busy: Bool {
         [.connecting, .handshaking, .streaming, .retrying].contains(snapshot.phase)
@@ -42,6 +45,13 @@ final class ReceiverModel: ObservableObject {
         phoneIP = UserDefaults.standard.string(forKey: "phoneIP") ?? ""
         projectionView.streamSize = CGSize(width: 1280, height: 720)
         projectionView.onTouch = { [weak self] in self?.engine.sendTouch($0) }
+        projectionView.videoView.onSubmittedFrame = { [weak self] in self?.submittedDisplayFrames += 1 }
+        projectionView.videoView.onReplacedFrame = { [weak self] in self?.replacedDisplayFrames += 1 }
+        projectionView.videoView.onDisplayFailure = { [weak self] reason in
+            guard let self else { return }
+            self.displayRecoveries += 1
+            self.record(reason)
+        }
         mailbox.onFrame = { [weak self] frame in self?.projectionView.display(frame) }
         engine.onFrame = { [weak mailbox] in mailbox?.submit($0) }
         engine.onSnapshot = { [weak self] update in
@@ -110,6 +120,10 @@ final class ReceiverModel: ObservableObject {
         }
         #endif
         phoneIP = host
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        submittedDisplayFrames = 0
+        replacedDisplayFrames = 0
+        displayRecoveries = 0
         let size: (Int32, Int32) = resolution == "1920×1080" ? (1920, 1080) : (1280, 720)
         projectionView.streamSize = CGSize(width: Int(size.0), height: Int(size.1))
         snapshot = ReceiverSnapshot(phase: .connecting, message: "准备连接")
@@ -192,6 +206,24 @@ final class ReceiverModel: ObservableObject {
             "includeDataChannel": includeDataChannel, "autoReconnect": autoReconnect,
             "receivedBytes": snapshot.receivedBytes, "sentBytes": snapshot.sentBytes,
             "videoPackets": snapshot.videoPackets, "decodedFrames": snapshot.decodedFrames,
+            "videoStatistics": [
+                "inputFPS": snapshot.video.inputFPS,
+                "decodedFPS": snapshot.video.decodedFPS,
+                "decodeP50Milliseconds": snapshot.video.decodeP50Milliseconds,
+                "decodeP90Milliseconds": snapshot.video.decodeP90Milliseconds,
+                "queuedFrames": snapshot.video.queuedFrames,
+                "queuedBytes": snapshot.video.queuedBytes,
+                "inFlightFrames": snapshot.video.inFlightFrames,
+                "maxQueueWaitMilliseconds": snapshot.video.maxQueueWaitMilliseconds,
+                "recoveries": snapshot.video.recoveries,
+                "droppedFrames": snapshot.video.droppedFrames,
+                "decodeErrors": snapshot.video.decodeErrors
+            ],
+            "displayStatistics": ["submittedFrames": submittedDisplayFrames,
+                "replacedFrames": replacedDisplayFrames, "recoveries": displayRecoveries],
+            "touchStatistics": ["coalescedMoves": snapshot.coalescedTouchMoves,
+                "pendingEvents": snapshot.pendingTouchEvents],
+            "droppedDiagnosticEntries": diagnostics.droppedCount,
             "width": snapshot.width, "height": snapshot.height,
             "logicalWidth": snapshot.logicalWidth, "logicalHeight": snapshot.logicalHeight,
             "retry": snapshot.retry, "isDiscovering": isDiscovering,

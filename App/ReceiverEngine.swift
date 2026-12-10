@@ -15,6 +15,9 @@ struct ReceiverSnapshot {
     var sentBytes = 0
     var videoPackets = 0
     var decodedFrames = 0
+    var video = VideoPipelineStatistics()
+    var coalescedTouchMoves = 0
+    var pendingTouchEvents = 0
     var width = 0
     var height = 0
     var logicalWidth = 0
@@ -55,6 +58,7 @@ final class ReceiverEngine {
     private var wantsConnection = false
     private var keyframeRequestedAt = Date.distantPast
     private var firstVideoAt: Date?
+    private var lastVideoStatisticsLog = 0.0
 
     func connect(_ configuration: ReceiverConfiguration) {
         queue.async {
@@ -115,6 +119,13 @@ final class ReceiverEngine {
         log("开始连接 \(config.host)；请求 \(config.width)×\(config.height) @ \(config.fps) FPS；DATA 通道：\(config.includeDataChannel)")
         let decoder = H264Decoder()
         self.decoder = decoder
+        decoder.onStatistics = { [weak self] statistics in
+            guard let self else { return }
+            self.queue.async {
+                guard self.generation == run else { return }
+                self.snapshot.video = statistics
+            }
+        }
         decoder.onFrame = { [weak self] pixelBuffer in
             guard let self else { return }
             self.queue.async {
@@ -154,10 +165,17 @@ final class ReceiverEngine {
         let session = CarLifeSession(profile: .samsung)
         self.session = session
         session.onSend = { [weak self] frame in
+            guard let self, self.generation == run else { return }
             if frame.channel == .command {
-                self?.log("→ CMD 0x\(String(frame.messageID, radix: 16))，\(frame.payload.count) B")
+                self.log("→ CMD 0x\(String(frame.messageID, radix: 16))，\(frame.payload.count) B")
             }
-            self?.transport.send(frame)
+            if frame.channel == .touch {
+                let isMove = frame.messageID == CarLifeMessageID.touchAction.rawValue &&
+                    (try? CLTouchAction(serializedBytes: frame.payload).action) == Int32(CarLifeTouchAction.move.rawValue)
+                self.transport.sendTouch(frame, isMove: isMove)
+            } else {
+                self.transport.send(frame)
+            }
         }
         session.onStatus = { [weak self, weak session] status in
             guard let self, self.generation == run else { return }
@@ -195,6 +213,11 @@ final class ReceiverEngine {
             self?.snapshot.receivedBytes += received
             self?.snapshot.sentBytes += sent
         }
+        transport.onTouchQueueStats = { [weak self] coalesced, pending in
+            guard let self, self.generation == run else { return }
+            self.snapshot.coalescedTouchMoves = coalesced
+            self.snapshot.pendingTouchEvents = pending
+        }
         transport.onFrame = { [weak self] frame in
             if frame.channel == .command {
                 self?.log("← CMD 0x\(String(frame.messageID, radix: 16))，\(frame.payload.count) B")
@@ -215,6 +238,16 @@ final class ReceiverEngine {
             guard let self, self.generation == run else { return }
             self.session?.tick()
             guard self.generation == run else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if self.snapshot.videoPackets > 0, now - self.lastVideoStatisticsLog >= 5 {
+                self.lastVideoStatisticsLog = now
+                let video = self.snapshot.video
+                self.log(String(format: "视频统计：接收 %.1f fps，解码 %.1f fps，解码 P50/P90 %.1f/%.1f ms；队列 %d 帧/%d B，在途 %d 帧，最长排队 %.1f ms；恢复 %d，丢弃 %d，错误 %d；触控合并 %d。",
+                    video.inputFPS, video.decodedFPS, video.decodeP50Milliseconds,
+                    video.decodeP90Milliseconds, video.queuedFrames, video.queuedBytes,
+                    video.inFlightFrames, video.maxQueueWaitMilliseconds, video.recoveries,
+                    video.droppedFrames, video.decodeErrors, self.snapshot.coalescedTouchMoves))
+            }
             if self.snapshot.decodedFrames == 0, let firstVideoAt = self.firstVideoAt,
                Date().timeIntervalSince(firstVideoAt) > 20 {
                 self.failed("已收到视频数据但 20 秒仍未解码首帧。请导出日志检查 H.264 参数与封装。", mayRetry: false)
@@ -269,6 +302,7 @@ final class ReceiverEngine {
         decoder = nil
         keyframeRequestedAt = .distantPast
         firstVideoAt = nil
+        lastVideoStatisticsLog = ProcessInfo.processInfo.systemUptime
     }
 
     private func publish() { onSnapshot?(snapshot) }
