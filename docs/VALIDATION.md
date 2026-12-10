@@ -27,6 +27,13 @@
 - The receiver now requests this mode by default with a pre-connection compatibility toggle. No physical car Bluetooth output is claimed by the receiver status.
 - This version includes the 0.2.3 letterboxing fix. Compilation and static checks do not verify physical Bluetooth playback; music, navigation and call output must be checked after installation.
 
+## 0.2.5 proportional display and automatic connection
+
+- The 0.2.4 device snapshot requested 1280×960 but observed 1920×1080. Default stretching was therefore visibly distorted. The new default preserves the entire source aspect ratio; cropping and legacy stretching remain explicit choices.
+- Foreground startup now watches the Wi-Fi route and automatically attempts network-scoped successful peers, migrated manual addresses, recognized UDP sources and the current Wi-Fi gateway. It does not scan a subnet or bypass protocol rejection.
+- Discovery remains active during TCP connection and negotiation. Connection attempts are serial, transport failures back off, and explicit user disconnection pauses automatic attempts. Backgrounding stops the listener, timers and current connection.
+- Source/Swift syntax/project validation and GitHub archive compilation are the only automated checks performed. No unit/UI tests are run. Device discovery, permission prompts, reconnect timing and visual/touch behavior require the new installed IPA.
+
 ## Initial baseline checks executed on Windows
 
 - `python Tools/check_swift_syntax.py`: 21 Swift files parse with no tree-sitter ERROR or missing nodes. This is syntax-only, not Swift compiler validation.

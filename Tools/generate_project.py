@@ -124,10 +124,10 @@ def render_project(root: Path, bundle_id: str, team: str) -> tuple[str, str, str
             project_settings["GCC_OPTIMIZATION_LEVEL"] = "0"
             project_settings["ONLY_ACTIVE_ARCH"] = "YES"
         target_settings = {
-            "CODE_SIGN_STYLE": "Automatic", "CURRENT_PROJECT_VERSION": "7", "DEVELOPMENT_TEAM": quote(team),
+            "CODE_SIGN_STYLE": "Automatic", "CURRENT_PROJECT_VERSION": "8", "DEVELOPMENT_TEAM": quote(team),
             "GENERATE_INFOPLIST_FILE": "NO", "INFOPLIST_FILE": quote("App/Info.plist"),
             "IPHONEOS_DEPLOYMENT_TARGET": DEPLOYMENT_TARGET, "LD_RUNPATH_SEARCH_PATHS": '("$(inherited)", "@executable_path/Frameworks",)',
-            "MARKETING_VERSION": "0.2.4", "PRODUCT_BUNDLE_IDENTIFIER": quote(bundle_id),
+            "MARKETING_VERSION": "0.2.5", "PRODUCT_BUNDLE_IDENTIFIER": quote(bundle_id),
             "PRODUCT_NAME": quote("$(TARGET_NAME)"), "SUPPORTED_PLATFORMS": quote("iphoneos iphonesimulator"),
             "SUPPORTS_MACCATALYST": "NO", "SWIFT_EMIT_LOC_STRINGS": "YES",
             "SWIFT_OPTIMIZATION_LEVEL": quote("-Onone" if debug else "-O"), "SWIFT_VERSION": "5.0",

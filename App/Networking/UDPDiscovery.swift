@@ -25,7 +25,7 @@ final class UDPDiscovery {
 
     init(queue: DispatchQueue) { self.queue = queue }
 
-    func start() {
+    func start(continuous: Bool = false) {
         dispatchPrecondition(condition: .onQueue(queue))
         guard !active else {
             onLog?("UDP 7999 正在发现中，请等待本轮结束")
@@ -51,7 +51,9 @@ final class UDPDiscovery {
                 guard let self, self.active, self.generation == run else { return }
                 switch state {
                 case .ready:
-                    self.onLog?("UDP 7999 已开始被动监听（20 秒）；尚未收到手机发现报文")
+                    self.onLog?(continuous
+                        ? "UDP 7999 自动发现已启动；在前台持续等待手机车联广播"
+                        : "UDP 7999 已开始被动监听（20 秒）；尚未收到手机发现报文")
                 case .failed(let error):
                     self.errors += 1
                     self.finish("UDP 监听失败：\(error.localizedDescription)")
@@ -105,12 +107,14 @@ final class UDPDiscovery {
                     self.peers[id] = nil
                 }
             }
-            let timeout = DispatchWorkItem { [weak self] in
-                guard let self, self.active, self.generation == run else { return }
-                self.finish("20 秒发现窗口已结束")
+            if !continuous {
+                let timeout = DispatchWorkItem { [weak self] in
+                    guard let self, self.active, self.generation == run else { return }
+                    self.finish("20 秒发现窗口已结束")
+                }
+                deadline = timeout
+                queue.asyncAfter(deadline: .now() + 20, execute: timeout)
             }
-            deadline = timeout
-            queue.asyncAfter(deadline: .now() + 20, execute: timeout)
             listener.start(queue: queue)
         } catch {
             errors += 1

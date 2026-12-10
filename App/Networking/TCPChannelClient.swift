@@ -10,7 +10,7 @@ final class TCPChannelClient {
     var onFrame: ((CarLifeFrame) -> Void)?
     /// The second argument allows the session to avoid futile retries for an
     /// initial refusal or a denied local-network operation.
-    var onFailure: ((String, Bool) -> Void)?
+    var onFailure: ((String, Bool, AutomaticConnectionFailure) -> Void)?
     var onLog: ((String) -> Void)?
     var onTraffic: ((Int, Int) -> Void)?
     var onChannelState: ((CarLifeChannel, String) -> Void)?
@@ -94,7 +94,7 @@ final class TCPChannelClient {
                 let message = self.errorMessage(diagnosis, channel: channel, operation: "连接")
                 if diagnosis.stopWaiting || self.didBecomeReady {
                     self.onChannelState?(channel, "failed: \(diagnosis.summary)")
-                    self.fail(message, mayRetry: diagnosis.mayRetry)
+                    self.fail(message, mayRetry: diagnosis.mayRetry, automaticFailure: diagnosis.automaticFailure)
                 } else if link.lastWaitingMessage != message {
                     link.lastWaitingMessage = message
                     self.onChannelState?(channel, "waiting: \(diagnosis.summary)")
@@ -103,7 +103,7 @@ final class TCPChannelClient {
             case .failed(let error):
                 let diagnosis = ConnectionDiagnosis(error: error, established: self.didBecomeReady)
                 self.onChannelState?(channel, "failed: \(diagnosis.summary)")
-                self.fail(self.errorMessage(diagnosis, channel: channel, operation: "连接"), mayRetry: diagnosis.mayRetry)
+                self.fail(self.errorMessage(diagnosis, channel: channel, operation: "连接"), mayRetry: diagnosis.mayRetry, automaticFailure: diagnosis.automaticFailure)
             case .cancelled:
                 self.onChannelState?(channel, "closed")
                 self.fail("TCP \(channel) \(self.host):\(channel.port) 已关闭")
@@ -154,7 +154,7 @@ final class TCPChannelClient {
                 if let error {
                     let diagnosis = ConnectionDiagnosis(error: error, established: self.didBecomeReady)
                     self.onChannelState?(frame.channel, "failed: \(diagnosis.summary)")
-                    self.fail(self.errorMessage(diagnosis, channel: frame.channel, operation: "发送"), mayRetry: diagnosis.mayRetry)
+                    self.fail(self.errorMessage(diagnosis, channel: frame.channel, operation: "发送"), mayRetry: diagnosis.mayRetry, automaticFailure: diagnosis.automaticFailure)
                 }
                 else { self.onTraffic?(0, data.count) }
             })
@@ -212,7 +212,7 @@ final class TCPChannelClient {
             if let error {
                 let diagnosis = ConnectionDiagnosis(error: error, established: self.didBecomeReady)
                 self.onChannelState?(.touch, "failed: \(diagnosis.summary)")
-                self.fail(self.errorMessage(diagnosis, channel: .touch, operation: "发送"), mayRetry: diagnosis.mayRetry)
+                self.fail(self.errorMessage(diagnosis, channel: .touch, operation: "发送"), mayRetry: diagnosis.mayRetry, automaticFailure: diagnosis.automaticFailure)
                 return
             }
             self.onTraffic?(0, packet.data.count)
@@ -246,7 +246,7 @@ final class TCPChannelClient {
         networkMonitor = monitor
         monitor.start(connection: connection) { [weak self] reason in
             guard let self, self.active, self.generation == run else { return }
-            self.fail("局域网连接已变化：\(reason)。需要重新建立 CarLife 会话（手机 IP 变化时请重新填写）。", mayRetry: true)
+            self.fail("局域网连接已变化：\(reason)。需要重新发现并建立 CarLife 会话。", mayRetry: true)
         }
     }
 
@@ -294,7 +294,7 @@ final class TCPChannelClient {
             if let error {
                 let diagnosis = ConnectionDiagnosis(error: error, established: self.didBecomeReady)
                 self.onChannelState?(link.channel, "failed: \(diagnosis.summary)")
-                self.fail(self.errorMessage(diagnosis, channel: link.channel, operation: "接收"), mayRetry: diagnosis.mayRetry)
+                self.fail(self.errorMessage(diagnosis, channel: link.channel, operation: "接收"), mayRetry: diagnosis.mayRetry, automaticFailure: diagnosis.automaticFailure)
             }
             else if complete {
                 self.onChannelState?(link.channel, "closed")
@@ -308,10 +308,10 @@ final class TCPChannelClient {
         "TCP \(channel) \(host):\(channel.port) \(operation)失败：\(diagnosis.summary)。\(diagnosis.hint)"
     }
 
-    private func fail(_ reason: String, mayRetry: Bool = true) {
+    private func fail(_ reason: String, mayRetry: Bool = true, automaticFailure: AutomaticConnectionFailure? = nil) {
         guard active else { return }
         stop()
-        onFailure?(reason, mayRetry)
+        onFailure?(reason, mayRetry, automaticFailure ?? (mayRetry ? .retryable : .protocolRejected))
     }
 }
 
@@ -342,8 +342,13 @@ private struct ConnectionDiagnosis {
     let hint: String
     let stopWaiting: Bool
     let mayRetry: Bool
+    let automaticFailure: AutomaticConnectionFailure
 
     init(error: NWError, established: Bool) {
+        switch error {
+        case .posix(.EACCES), .posix(.EPERM): automaticFailure = .protocolRejected
+        default: automaticFailure = .retryable
+        }
         switch error {
         case .posix(.ECONNREFUSED):
             summary = "连接被拒绝（ECONNREFUSED / 61）"

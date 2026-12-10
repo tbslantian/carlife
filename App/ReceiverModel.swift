@@ -12,12 +12,16 @@ final class ReceiverModel: ObservableObject {
         }
     }
     @Published var includeDataChannel = false { didSet { publishDebugSnapshot() } }
-    @Published var autoReconnect = false { didSet { publishDebugSnapshot() } }
+    @Published private(set) var automaticallyConnect = true
+    @Published private(set) var automaticStatus = "等待连接 Wi-Fi 局域网"
+    @Published private(set) var automaticPaused = false
+    @Published private(set) var nextAutomaticRetry: TimeInterval?
     @Published var resolution = "自动适配 iPad" { didSet { publishDebugSnapshot() } }
     @Published var phoneBluetoothAudio = true { didSet { publishDebugSnapshot() } }
-    @Published var displayMode: VideoDisplayMode = .fill {
+    @Published var displayMode: VideoDisplayMode = .fit {
         didSet {
             projectionView.displayMode = displayMode
+            UserDefaults.standard.set(displayMode.rawValue, forKey: "videoDisplayMode.v2")
             publishDebugSnapshot()
         }
     }
@@ -38,6 +42,10 @@ final class ReceiverModel: ObservableObject {
     private let diagnostics = DiagnosticLog()
     private let mailbox = LatestFrameMailbox()
     private let debugServer = DebugHTTPServer()
+    private let automatic = AutomaticConnectionCoordinator()
+    private let automaticNetwork = AutomaticNetworkMonitor()
+    private var didSeedLegacyAddress = false
+    private var currentNetworkKey: String?
     private var backgrounded = false
     private var submittedDisplayFrames = 0
     private var replacedDisplayFrames = 0
@@ -53,6 +61,9 @@ final class ReceiverModel: ObservableObject {
 
     init() {
         phoneIP = UserDefaults.standard.string(forKey: "phoneIP") ?? ""
+        displayMode = UserDefaults.standard.string(forKey: "videoDisplayMode.v2")
+            .flatMap(VideoDisplayMode.init(rawValue:)) ?? .fit
+        automaticallyConnect = automatic.enabled
         projectionView.streamSize = CGSize(width: 1280, height: 720)
         projectionView.displayMode = displayMode
         projectionView.onViewportChanged = { [weak self] size in
@@ -78,6 +89,8 @@ final class ReceiverModel: ObservableObject {
         engine.onSnapshot = { [weak self] update in
             DispatchQueue.main.async {
                 guard let self else { return }
+                if self.busy, !self.snapshot.host.isEmpty, !update.host.isEmpty,
+                   self.snapshot.host != update.host { return }
                 self.snapshot = update
                 if update.requestedWidth > 0, update.requestedHeight > 0 {
                     self.requestedVideoSize = "\(update.requestedWidth)×\(update.requestedHeight)"
@@ -87,6 +100,7 @@ final class ReceiverModel: ObservableObject {
                     self.projectionView.streamSize = CGSize(width: update.logicalWidth, height: update.logicalHeight)
                 }
                 self.publishDebugSnapshot()
+                self.automatic.observePhase(update.phase, host: update.host, failure: update.failure)
             }
         }
         engine.onLog = { [weak self, diagnostics] text in
@@ -102,16 +116,20 @@ final class ReceiverModel: ObservableObject {
         }
         engine.onDiscovered = { [weak self] address in
             DispatchQueue.main.async {
-                guard let self, !self.candidates.contains(address) else { return }
-                self.candidates.append(address)
+                guard let self, Self.validIPv4(address),
+                      !self.localAddresses.contains(where: { $0.address == address }) else { return }
+                if !self.candidates.contains(address) { self.candidates.append(address) }
                 if self.phoneIP.isEmpty { self.phoneIP = address }
                 self.publishDebugSnapshot()
+                self.automatic.observeCandidate(address, source: .carLifeBeacon)
             }
         }
         engine.onDiscoveryActiveChanged = { [weak self] active in
             DispatchQueue.main.async {
-                self?.isDiscovering = active
-                self?.publishDebugSnapshot()
+                guard let self else { return }
+                self.isDiscovering = active
+                self.publishDebugSnapshot()
+                self.automatic.discoveryActiveChanged(active)
             }
         }
         debugServer.onStateChanged = { [weak self] state in
@@ -122,17 +140,56 @@ final class ReceiverModel: ObservableObject {
                 self.publishDebugSnapshot()
             }
         }
+        automatic.onConnect = { [weak self] host in
+            self?.connect(to: host, isManual: false) ?? false
+        }
+        automatic.onStartDiscovery = { [weak self] in self?.engine.discover(continuous: true) }
+        automatic.onStopDiscovery = { [weak self] in self?.engine.stopDiscovery() }
+        automatic.onLog = { [weak self] in self?.record($0) }
+        automatic.onStatusChanged = { [weak self] status in
+            guard let self else { return }
+            self.automaticStatus = status
+            self.automaticallyConnect = self.automatic.enabled
+            self.automaticPaused = self.automatic.isPaused
+            self.nextAutomaticRetry = self.automatic.nextDelay
+            self.updateIdleTimer()
+            self.publishDebugSnapshot()
+        }
+        automaticNetwork.onChange = { [weak self] network in
+            guard let self else { return }
+            self.localAddresses = network.addresses
+            if self.currentNetworkKey != network.networkKey {
+                self.currentNetworkKey = network.networkKey
+                self.candidates.removeAll()
+            }
+            if !self.didSeedLegacyAddress, network.networkKey != nil {
+                self.didSeedLegacyAddress = true
+                // Previous versions retained a manually supplied phone IP. Use
+                // it once as a hint only when it belongs to this Wi-Fi subnet.
+                if network.addresses.contains(where: { $0.interface == "en0" && $0.contains(self.phoneIP) }) {
+                    self.automatic.observeCandidate(self.phoneIP, source: .manualAddress)
+                }
+            }
+            self.automatic.updateNetwork(key: network.networkKey,
+                localHosts: Set(network.addresses.map(\.address)), gatewayHosts: network.gatewayHosts)
+            self.publishDebugSnapshot()
+        }
         record("CarLifePad \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))；\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
         refreshNetworkInfo()
     }
 
-    func connect() {
-        guard !busy else { return }
-        let host = phoneIP.trimmingCharacters(in: .whitespacesAndNewlines)
+    func connect() { _ = connect(to: phoneIP, isManual: true) }
+
+    func connect(to host: String) { _ = connect(to: host, isManual: true) }
+
+    @discardableResult
+    private func connect(to address: String, isManual: Bool) -> Bool {
+        guard !busy, !backgrounded else { return false }
+        let host = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.validIPv4(host) else {
             snapshot.phase = .failed
             snapshot.message = "请填写手机的 IPv4 地址，例如热点网络的网关地址；不是 iPad 自己的 IP。"
-            return
+            return false
         }
         refreshNetworkInfo()
         #if !targetEnvironment(simulator)
@@ -140,9 +197,10 @@ final class ReceiverModel: ObservableObject {
             snapshot.phase = .failed
             snapshot.message = "\(host) 是 iPad 自己的地址。连接手机热点时，请核对 Wi-Fi 详情的“路由器”地址。"
             record(snapshot.message)
-            return
+            return false
         }
         #endif
+        if isManual { automatic.manualConnectionRequested(host: host) }
         phoneIP = host
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         submittedDisplayFrames = 0
@@ -153,12 +211,14 @@ final class ReceiverModel: ObservableObject {
         record("请求画面 \(size.label)；显示模式：\(displayMode.title)")
         projectionView.streamSize = CGSize(width: Int(size.width), height: Int(size.height))
         snapshot = ReceiverSnapshot(phase: .connecting, message: "准备连接")
+        snapshot.host = host
         updateIdleTimer()
         publishDebugSnapshot()
         engine.connect(ReceiverConfiguration(host: host, width: size.width, height: size.height, fps: 30,
-                                             includeDataChannel: includeDataChannel, reconnect: autoReconnect,
+                                             includeDataChannel: includeDataChannel, reconnect: false,
                                              fallbackToStandardVideo: resolution == "自动适配 iPad",
                                              audioRoute: phoneBluetoothAudio ? .phoneBluetooth : .carLifeChannels))
+        return true
     }
 
     var selectedVideoResolution: ProjectionResolution {
@@ -174,11 +234,25 @@ final class ReceiverModel: ObservableObject {
     }
 
     func disconnect() {
+        automatic.pauseAfterManualDisconnect()
         // Release a held pointer before stopping the session.
         projectionView.reset()
         engine.disconnect()
         mailbox.clear()
         updateIdleTimer()
+    }
+
+    func startForegroundAutomation() {
+        guard !backgrounded else { return }
+        automaticNetwork.start()
+        automatic.setForeground(true)
+    }
+
+    func setAutomaticallyConnect(_ enabled: Bool) { automatic.setEnabled(enabled) }
+
+    func retryAutomaticConnection() {
+        startForegroundAutomation()
+        automatic.retryNow()
     }
 
     func discover() {
@@ -188,7 +262,10 @@ final class ReceiverModel: ObservableObject {
         isDiscovering = true
         engine.discover()
     }
-    func stopDiscovery() { engine.stopDiscovery() }
+    func stopDiscovery() {
+        automatic.pauseAfterManualDisconnect()
+        engine.stopDiscovery()
+    }
 
     func refreshNetworkInfo() {
         localAddresses = LocalNetworkInfo.addresses()
@@ -232,7 +309,9 @@ final class ReceiverModel: ObservableObject {
     func copyDebugToken() { UIPasteboard.general.string = debugState.token }
 
     private func updateIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = (busy || debugState.isRunning || debugState.isStarting) && !backgrounded
+        UIApplication.shared.isIdleTimerDisabled =
+            (busy || debugState.isRunning || debugState.isStarting ||
+             (automaticallyConnect && !automaticPaused)) && !backgrounded
     }
 
     private func publishDebugSnapshot() {
@@ -250,7 +329,10 @@ final class ReceiverModel: ObservableObject {
                 "y": Double(projectionView.videoView.videoContentRect.minY),
                 "width": Double(projectionView.videoView.videoContentRect.width),
                 "height": Double(projectionView.videoView.videoContentRect.height)],
-            "includeDataChannel": includeDataChannel, "autoReconnect": autoReconnect,
+            "includeDataChannel": includeDataChannel, "autoReconnect": automaticallyConnect,
+            "automaticConnection": ["enabled": automaticallyConnect, "paused": automaticPaused,
+                "status": automaticStatus, "target": automatic.currentHost ?? "",
+                "network": currentNetworkKey ?? "", "nextRetrySeconds": nextAutomaticRetry ?? 0],
             "receivedBytes": snapshot.receivedBytes, "sentBytes": snapshot.sentBytes,
             "videoPackets": snapshot.videoPackets, "decodedFrames": snapshot.decodedFrames,
             "videoStatistics": [
@@ -289,11 +371,15 @@ final class ReceiverModel: ObservableObject {
 
     func sceneChanged(_ phase: ScenePhase) {
         backgrounded = phase != .active
+        if phase != .active {
+            automatic.setForeground(false)
+            automaticNetwork.stop()
+        }
         if phase == .background {
             debugServer.stop()
             projectionView.reset()
             if busy {
-                engine.disconnect(reason: "应用已进入后台；返回后请重新连接")
+                engine.disconnect(reason: "应用已进入后台；返回后按自动连接设置恢复")
             } else {
                 // Preserve the last connection error while checking Wi-Fi settings.
                 engine.stopDiscovery()
@@ -303,6 +389,7 @@ final class ReceiverModel: ObservableObject {
         } else if phase == .active {
             updateIdleTimer()
             refreshNetworkInfo()
+            startForegroundAutomation()
         }
         publishDebugSnapshot()
     }

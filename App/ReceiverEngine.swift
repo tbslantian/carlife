@@ -31,6 +31,8 @@ struct ReceiverSnapshot {
     var requestedHeight = 0
     var retry = 0
     var channels: [String: String] = [:]
+    var host = ""
+    var failure: AutomaticConnectionFailure? = nil
 }
 
 struct ReceiverConfiguration {
@@ -92,12 +94,12 @@ final class ReceiverEngine {
         }
     }
 
-    func discover() {
+    func discover(continuous: Bool = false) {
         queue.async {
             self.discovery.onLog = { [weak self] in self?.log($0) }
             self.discovery.onFound = { [weak self] in self?.onDiscovered?($0) }
             self.discovery.onActiveChanged = { [weak self] in self?.onDiscoveryActiveChanged?($0) }
-            self.discovery.start()
+            self.discovery.start(continuous: continuous)
         }
     }
 
@@ -120,9 +122,10 @@ final class ReceiverEngine {
     func sendKey(_ code: UInt32) { queue.async { self.session?.sendKey(code) } }
 
     private func open(_ config: ReceiverConfiguration) {
-        cleanup()
+        cleanup(stopDiscovery: false)
         let run = generation
         snapshot = ReceiverSnapshot(phase: .connecting, message: "先检查手机的 CMD 7240 通道", retry: snapshot.retry)
+        snapshot.host = config.host
         snapshot.requestedWidth = Int(config.width)
         snapshot.requestedHeight = Int(config.height)
         snapshot.requestsPhoneBluetooth = config.audioRoute == .phoneBluetooth
@@ -215,7 +218,10 @@ final class ReceiverEngine {
             self.snapshot.logicalHeight = Int(height)
             self.publish()
         }
-        session.onFailure = { [weak self] reason in self?.failed(reason, mayRetry: false) }
+        session.onFailure = { [weak self] reason in
+            let transient = reason.contains("超时") || reason == "手机已退出 CarLife。"
+            self?.failed(reason, mayRetry: false, automaticFailure: transient ? .retryable : .protocolRejected)
+        }
         session.onVideo = { [weak self, weak decoder] data, timestamp in
             guard let self, self.generation == run else { return }
             if self.firstVideoAt == nil { self.firstVideoAt = Date() }
@@ -250,7 +256,9 @@ final class ReceiverEngine {
             }
             self.session?.receive(frame)
         }
-        transport.onFailure = { [weak self] reason, mayRetry in self?.failed(reason, mayRetry: mayRetry) }
+        transport.onFailure = { [weak self] reason, mayRetry, automaticFailure in
+            self?.failed(reason, mayRetry: mayRetry, automaticFailure: automaticFailure)
+        }
         transport.onReady = { [weak self] in
             guard let self, self.generation == run else { return }
             self.snapshot.phase = .handshaking
@@ -286,7 +294,7 @@ final class ReceiverEngine {
         transport.connect(host: config.host, includeDataChannel: config.includeDataChannel)
     }
 
-    private func failed(_ reason: String, mayRetry: Bool) {
+    private func failed(_ reason: String, mayRetry: Bool, automaticFailure: AutomaticConnectionFailure = .protocolRejected) {
         log(reason)
         // A custom viewport size is not supported by every phone encoder.
         // Retry once with the already validated size only after video setup
@@ -303,10 +311,10 @@ final class ReceiverEngine {
                 fps: config.fps, includeDataChannel: config.includeDataChannel,
                 reconnect: config.reconnect, fallbackToStandardVideo: false, audioRoute: config.audioRoute)
             configuration = fallback
-            cleanup()
+            cleanup(stopDiscovery: false)
             onReset?()
             snapshot.phase = .retrying
-            snapshot.message = "适配尺寸未取得视频，将以 1280×720 重试并铺满显示"
+            snapshot.message = "适配尺寸未取得视频，将以 1280×720 重试并保持显示比例"
             log(snapshot.message)
             publish()
             let run = generation
@@ -318,7 +326,7 @@ final class ReceiverEngine {
             queue.asyncAfter(deadline: .now() + 1, execute: work)
             return
         }
-        cleanup()
+        cleanup(stopDiscovery: false)
         onReset?()
         if mayRetry, wantsConnection, let config = configuration, config.reconnect, snapshot.retry < 3 {
             snapshot.retry += 1
@@ -336,11 +344,12 @@ final class ReceiverEngine {
             wantsConnection = false
             snapshot.phase = .failed
             snapshot.message = reason
+            snapshot.failure = automaticFailure
         }
         publish()
     }
 
-    private func cleanup() {
+    private func cleanup(stopDiscovery: Bool = true) {
         generation = UUID()
         for (port, state) in snapshot.channels where !state.hasPrefix("failed") {
             snapshot.channels[port] = state == "connected" ? "closed" : "cancelled"
@@ -350,7 +359,7 @@ final class ReceiverEngine {
         timer?.setEventHandler {}
         timer?.cancel()
         timer = nil
-        discovery.stop()
+        if stopDiscovery { discovery.stop() }
         transport.stop()
         session?.stop()
         session = nil

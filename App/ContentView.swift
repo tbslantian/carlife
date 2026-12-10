@@ -8,6 +8,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var isPhoneIPFocused: Bool
     @State private var showControls = false
+    @State private var showManualConnection = false
     @State private var controlsDismissTask: Task<Void, Never>?
 
     private var isStreaming: Bool { model.snapshot.phase == .streaming }
@@ -32,7 +33,10 @@ struct ContentView: View {
         }
         .statusBar(hidden: isImmersive)
         .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
-        .onAppear { updateProjectionAppearance() }
+        .onAppear {
+            updateProjectionAppearance()
+            model.startForegroundAutomation()
+        }
         .onChange(of: model.snapshot.phase) { _ in updateProjectionAppearance() }
         .onChange(of: model.showDiagnostics) { _ in scheduleControlsDismissal() }
         .onChange(of: model.exportURL) { _ in scheduleControlsDismissal() }
@@ -187,49 +191,56 @@ struct ContentView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                     .padding().background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
-                Text("1. 手机开热点，iPad 加入热点。\n2. 打开三星车联 → 百度 CarLife+，按无线连接页面的说明操作。\n3. 核对手机热点 IP，回到本应用前台再连接。热点开启不代表 CarLife 服务已启动。")
+                Toggle("打开 App 自动发现并连接", isOn: Binding(
+                    get: { model.automaticallyConnect },
+                    set: { model.setAutomaticallyConnect($0) }))
+                Label(model.automaticStatus, systemImage: model.automaticPaused ? "pause.circle" : "wifi")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Text("iPad 与手机连接同一 Wi-Fi，或让 iPad 加入手机热点。保持本应用在前台，打开手机三星车联的无线连接；服务就绪后会自动尝试连接，并记住成功设备。")
                     .font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("iPad 本机地址 · 不要填为手机 IP").font(.caption.bold())
-                        Spacer()
-                        Button("刷新", action: model.refreshNetworkInfo).font(.caption)
+                DisclosureGroup("手动 IP 与网络信息（备用）", isExpanded: $showManualConnection) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("iPad 本机地址 · 不要填为手机 IP").font(.caption.bold())
+                            Spacer()
+                            Button("刷新", action: model.refreshNetworkInfo).font(.caption)
+                        }
+                        if model.localAddresses.isEmpty {
+                            Text("未取得活动 IPv4，请检查 Wi-Fi 连接。")
+                        } else {
+                            ForEach(model.localAddresses) { address in
+                                Text("\(address.interface)  \(address.address)")
+                                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            }
+                        }
+                        Text("手机开热点时，到 iPad 设置 → Wi-Fi → 当前热点 ⓘ 核对“路由器”地址；“IP 地址”是 iPad 自己的。路由器地址仅是手机地址候选，仍需手机启动 CarLife 服务。")
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    if model.localAddresses.isEmpty {
-                        Text("未取得活动 IPv4，请检查 Wi-Fi 连接。")
-                    } else {
-                        ForEach(model.localAddresses) { address in
-                            Text("\(address.interface)  \(address.address)")
-                                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding().background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+                    HStack {
+                        TextField("手机 IPv4 地址", text: $model.phoneIP)
+                            .keyboardType(.decimalPad).textInputAutocapitalization(.never)
+                            .autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                            .focused($isPhoneIPFocused)
+                            .accessibilityIdentifier("phoneIP")
+                        if model.isDiscovering {
+                            Button("停止发现", action: model.stopDiscovery).disabled(model.busy)
+                        } else {
+                            Button("监听发现", action: model.discover).disabled(model.busy)
                         }
                     }
-                    Text("手机开热点时，到 iPad 设置 → Wi-Fi → 当前热点 ⓘ 核对“路由器”地址；“IP 地址”是 iPad 自己的。路由器地址仅是手机地址候选，仍需手机启动 CarLife 服务。")
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .font(.caption).foregroundStyle(.secondary)
-                .padding().background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
-                HStack {
-                    TextField("手机 IPv4 地址", text: $model.phoneIP)
-                        .keyboardType(.decimalPad).textInputAutocapitalization(.never)
-                        .autocorrectionDisabled().textFieldStyle(.roundedBorder)
-                        .focused($isPhoneIPFocused)
-                        .accessibilityIdentifier("phoneIP")
                     if model.isDiscovering {
-                        Button("停止发现", action: model.stopDiscovery).disabled(model.busy)
-                    } else {
-                        Button("监听发现", action: model.discover).disabled(model.busy)
+                        Label("正在监听手机发现广播；手机需先打开车联无线连接。", systemImage: "antenna.radiowaves.left.and.right")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                }
-                if model.isDiscovering {
-                    Label("正在被动监听 UDP 7999（20 秒）；这不会唤醒手机的车联服务。", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if !model.candidates.isEmpty {
-                    HStack {
-                        Text("发现候选：").font(.caption)
-                        ForEach(model.candidates, id: \.self) { address in
-                            Button(address) { model.phoneIP = address }.font(.caption)
+                    if !model.candidates.isEmpty {
+                        HStack {
+                            Text("发现候选：").font(.caption)
+                            ForEach(model.candidates, id: \.self) { address in
+                                Button(address) { model.connect(to: address) }.font(.caption).disabled(model.busy)
+                            }
                         }
                     }
                 }
@@ -239,35 +250,40 @@ struct ContentView: View {
                     Text("1920×1080").tag("1920×1080")
                 }.pickerStyle(.segmented).disabled(model.busy)
                 if model.resolution == "自动适配 iPad" {
-                    Text("本次将请求 \(model.selectedVideoResolution.label)，按 iPad 显示区域适配。若手机不支持此尺寸，可使用 1280×720 并铺满显示。")
+                    Text("本次请求 \(model.selectedVideoResolution.label)。手机可能返回固定的 16:9 画面；默认保持正确比例和全部按钮，也可在右上角切换为等比例裁剪铺满。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                HStack(spacing: 28) {
-                    Toggle("连接 DATA 9440", isOn: $model.includeDataChannel)
-                    Toggle("断线重试（最多 3 次）", isOn: $model.autoReconnect)
-                }.font(.subheadline).disabled(model.busy)
+                Toggle("连接 DATA 9440", isOn: $model.includeDataChannel)
+                    .font(.subheadline).disabled(model.busy)
                 VStack(alignment: .leading, spacing: 8) {
                     Toggle("声音由手机蓝牙播放", isOn: $model.phoneBluetoothAudio)
                         .disabled(model.busy)
-                    Text("先在三星手机连接汽车蓝牙并启用媒体音频，再连接车联。此选项在下次连接时生效；iPad 只显示画面。关闭后恢复独立音频通道，当前 iPad 仍不播放声音。")
+                    Text("手机先连接汽车蓝牙并启用媒体音频；还需在投屏内三星车联的声音设置中开启“蓝牙通道”。此选项在下次连接生效，iPad 只显示画面。关闭后恢复独立音频通道，当前 iPad 仍不播放声音。")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 14) {
-                    Button {
-                        dismissKeyboard()
-                        model.connect()
-                    } label: { Label("连接手机", systemImage: "link").frame(minWidth: 120) }
-                        .buttonStyle(.borderedProminent).disabled(model.busy)
-                        .accessibilityIdentifier("connectPhone")
-                    if model.busy {
-                        Button("取消", role: .destructive, action: model.disconnect).buttonStyle(.bordered)
+                    Button(action: model.retryAutomaticConnection) {
+                        Label(model.automaticPaused ? "继续自动连接" : "立即查找连接", systemImage: "wifi")
+                    }
+                    .buttonStyle(.borderedProminent).disabled(model.busy)
+                    .accessibilityIdentifier("automaticConnect")
+                    if showManualConnection || !model.automaticallyConnect {
+                        Button {
+                            dismissKeyboard()
+                            model.connect()
+                        } label: { Label("按此 IP 连接", systemImage: "link") }
+                            .buttonStyle(.bordered).disabled(model.busy || model.phoneIP.isEmpty)
+                            .accessibilityIdentifier("connectPhone")
+                    }
+                    if model.busy || (model.automaticallyConnect && !model.automaticPaused) {
+                        Button("暂停", role: .destructive, action: model.disconnect).buttonStyle(.bordered)
                     }
                     Spacer()
                     Button("诊断日志") { model.showDiagnostics = true }
                 }
                 DebugConnectionPanel(model: model)
-                Text("当前已在三星 SM-S9080 与 iPad 验证视频、点击、滑动和返回。手机需先启动原生 CarLife 服务。默认按 iPad 比例请求视频并铺满显示；点右上角悬浮按钮可切换显示方式。音频路由与其他手机版本仍需验证。")
+                Text("默认完整等比例显示，点右上角可切换裁剪铺满。自动连接在本应用前台工作；手动断开会暂停，点击“继续自动连接”恢复。三星车联服务需由手机启动，本应用不能从局域网唤醒它。")
                     .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

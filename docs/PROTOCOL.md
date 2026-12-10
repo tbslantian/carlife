@@ -4,11 +4,11 @@ This document describes the code in this repository, not a complete normative Ca
 
 ## Connection role
 
-In the supported transport model the phone listens on TCP ports. `TCPChannelClient` first connects CMD 7240, then connects the other selected ports to the same user-supplied IPv4 address. This command-first policy improves diagnosis; Samsung-specific connection ordering is not verified. Default required channels are CMD 7240, VIDEO 8240, MEDIA 9240, TTS 9241, VR 9242, TOUCH 9340. Enabling DATA requires 9440 as well. If one required connection fails, the whole attempt is cleaned up. Each connection stage has its own 12-second deadline. Initial connection refusal and permission denial are reported immediately without automatic retry.
+In the supported transport model the phone listens on TCP ports. `TCPChannelClient` first connects CMD 7240, then connects the other selected ports to the same selected IPv4 candidate. This command-first policy improves diagnosis. Default required channels are CMD 7240, VIDEO 8240, MEDIA 9240, TTS 9241, VR 9242, TOUCH 9340. Enabling DATA requires 9440 as well. If one required connection fails, the whole TCP attempt is cleaned up. Each connection stage has its own 12-second deadline. Initial refusal is reported immediately; the foreground automatic coordinator can retry after backoff. Local permission denial and explicit protocol rejection pause the affected candidate until user intervention.
 
 The optional UDP 7999 listener accepts the observed `CarlifeHost` or CarWithin one-byte `01` beacon and presents its sender address as a candidate. It does not treat a UDP packet as authentication and does not guess mDNS services, probe an entire subnet or implement automotive Bluetooth/Wi-Fi Direct bootstrap. A manual IP does not start the phone's CarLife service.
 
-Discovery has its own 20-second window and bounded counters, independent of the TCP session generation. Repeated start requests while active do not restart that window. Local interface enumeration only displays this iPad's IPv4 addresses; it does not determine the phone address, read the SSID or start the phone service.
+Manual discovery has a 20-second window. Automatic foreground discovery uses a continuous listener with bounded counters and peers, independent of the TCP session generation, and stops when streaming, paused or backgrounded. Repeated start requests while active do not restart the listener. Local interface enumeration reads the iPad's addresses and netmasks; the public Wi-Fi path gateway API supplies a separate hotspot candidate. Neither starts the phone service. See [automatic connection](AUTOMATIC_CONNECTION.md) for the bounded candidate/retry policy.
 
 ## Framing
 

@@ -20,7 +20,7 @@ final class H264VideoView: UIView {
     private var generation: UInt64 = 0
     private var reportedFailure = false
     private(set) var imageSize: CGSize = .zero
-    var displayMode: VideoDisplayMode = .fill {
+    var displayMode: VideoDisplayMode = .fit {
         didSet {
             guard oldValue != displayMode else { return }
             CATransaction.begin()

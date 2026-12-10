@@ -2,12 +2,12 @@
 
 /// How the complete remote image is mapped into the local video viewport.
 enum VideoDisplayMode: String, CaseIterable, Identifiable, Sendable {
-    /// Preserve all controls while using the entire iPad viewport.
-    case fill
     /// Preserve the source aspect ratio and the complete remote image.
     case fit
     /// Preserve the source aspect ratio while clipping edges outside the viewport.
     case crop
+    /// Explicit legacy compatibility mode; this can distort the remote image.
+    case fill
 
     var id: String { rawValue }
 
