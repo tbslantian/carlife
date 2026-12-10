@@ -42,3 +42,12 @@ Run `bash Tools/check_on_mac.sh` before device testing. Keep its complete output
 - Added Python Windows/macOS client and wireless ADB helper; their local fixture tests do not establish device connectivity.
 - Pure-Foundation HTTP parser/authentication/log-buffer tests are provided under `Tests/DebugHTTPTests` for optional Mac execution.
 - GitHub workflow compiles and archives only; no test command is included, per the user's build request. Hardware validation is a separate Windows → iPad and Windows → phone task.
+
+## 0.2.1 Samsung native handshake
+
+- 0.2.0 compiled successfully on GitHub Actions at commit `79047b8`, without executing tests; user installed it on an iPad.
+- Physical Windows → iPad debug requests (dashboard/status/logs/bundle) returned HTTP 200 with the current key, and 401 with an expired key. The Python debug client read status and exported a report successfully.
+- Physical Windows → Samsung wireless ADB connection succeeded. Native CarLife startup initially stopped at Bluetooth/UI prerequisites and first-use consent; the user completed consent. The official exported wireless Activity started the service.
+- Controlled phone handshake with textual channel `iPadCarLife-development` yielded authentication bool false. Changing only the channel to format-valid local development label `29990001` yielded true.
+- Controlled receiver using the same truthful HU identity, six TCP channels and protocol 1.0 then completed auth ACK, feature exchange, video parameter ACK at 1280×720/30, and received a 3645-byte VIDEO 0x20001 payload. It did not validate iPad hardware decoding, touch or audio.
+- The iPad now uses an explicit Samsung handshake profile reproducing that sequence. Firmware portability and complete end-to-end device validation remain open. GitHub remains compile-only.

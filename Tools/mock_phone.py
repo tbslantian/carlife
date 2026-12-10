@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Synthetic CarLife 1.0 phone for simulator/manual integration testing.
 
-This tests the app's known protocol path. It is not evidence of Samsung support.
+The CLI defaults to the observed Samsung message order, using synthetic replies.
+This exercises the app's protocol path; it does not validate Samsung support or
+implement a real phone's authorization checks. Use --legacy-direct for the older
+direct video setup sequence.
 No third-party Python packages, microphone, phone connection, or ADB required.
 """
 from __future__ import annotations
@@ -106,10 +109,14 @@ def split_access_units(data: bytes) -> list[bytes]:
 
 
 class MockPhone:
-    def __init__(self, access_units: list[bytes], *, width=640, height=360, fps=15, fragment=False):
+    def __init__(self, access_units: list[bytes], *, width=640, height=360, fps=15,
+                 fragment=False, samsung=False):
         self.access_units = access_units
         self.width, self.height, self.fps = width, height, fps
         self.fragment = fragment
+        # Keep direct construction compatible with the existing legacy fixtures.
+        self.samsung = samsung
+        self.handshake_stage = "version"
         self.links: dict[int, asyncio.StreamWriter] = {}
         self.stream_task = None
         self.heartbeat_task = None
@@ -168,13 +175,41 @@ class MockPhone:
         if message_id == 0x18001:
             version = fields(payload)
             status = 1 if version.get(1) == 1 and version.get(2) == 0 else 2
+            if self.samsung:
+                for task in (self.stream_task, self.heartbeat_task):
+                    if task:
+                        task.cancel()
+                self.stream_task = self.heartbeat_task = None
+                self.handshake_stage = "statistics" if status == 1 else "rejected"
             await self.send(1, 0x10002, integer(1, status) + integer(2, 1))
         elif message_id == 0x18027:
+            if self.samsung:
+                self.require_stage(message_id, "statistics")
+                self.handshake_stage = "hu_info"
             await self.send(1, 0x10004, string(1, "MockOS") + string(4, "Synthetic") + string(14, "TestPhone"))
+        elif self.samsung and message_id == 0x18003:
+            self.require_stage(message_id, "hu_info")
+            self.handshake_stage = "auth_ack"
+            # Synthetic acceptance only; no credentials or certificate validation.
+            await self.send(1, 0x1004b, integer(1, 1))
+        elif self.samsung and message_id == 0x1804c:
+            self.require_stage(message_id, "auth_ack")
+            self.handshake_stage = "feature_response"
+            await self.send(1, 0x10051)
+        elif self.samsung and message_id == 0x18052:
+            self.require_stage(message_id, "feature_response")
+            self.handshake_stage = "video_init"
+            await self.send(1, 0x10022)
         elif message_id == 0x18007:
+            if self.samsung:
+                self.require_stage(message_id, "video_init", "video_start", "streaming")
+                self.handshake_stage = "video_start"
             # Deliberately acknowledge the fixture size rather than requested size.
             await self.send(1, 0x10008, integer(1, self.width) + integer(2, self.height) + integer(3, self.fps))
         elif message_id == 0x18009:
+            if self.samsung:
+                self.require_stage(message_id, "video_start", "streaming")
+                self.handshake_stage = "streaming"
             if self.stream_task is None or self.stream_task.done():
                 self.stream_task = asyncio.create_task(self.stream())
             if self.heartbeat_task is None or self.heartbeat_task.done():
@@ -183,6 +218,14 @@ class MockPhone:
             if self.stream_task:
                 self.stream_task.cancel()
                 self.stream_task = None
+            if self.samsung and self.handshake_stage == "streaming":
+                self.handshake_stage = "video_start"
+
+    def require_stage(self, message_id, *expected):
+        if self.handshake_stage not in expected:
+            print(f"unexpected command 0x{message_id:x} at Samsung stage "
+                  f"{self.handshake_stage}; expected {', '.join(expected)}", flush=True)
+            raise ValueError("out-of-order synthetic Samsung handshake")
 
     async def stream(self):
         number = 0
@@ -205,6 +248,7 @@ class MockPhone:
 
     def close(self):
         self.generation += 1
+        self.handshake_stage = "version"
         for task in (self.stream_task, self.heartbeat_task):
             if task:
                 task.cancel()
@@ -215,7 +259,8 @@ class MockPhone:
 
 
 async def run(args):
-    phone = MockPhone(split_access_units(args.fixture.read_bytes()), fragment=args.fragment)
+    phone = MockPhone(split_access_units(args.fixture.read_bytes()),
+                      fragment=args.fragment, samsung=not args.legacy_direct)
     servers = []
     try:
         for channel, port in PORTS.items():
@@ -223,6 +268,7 @@ async def run(args):
                 await phone.handle(channel, reader, writer)
             servers.append(await asyncio.start_server(client, args.host, port))
         print(f"Synthetic phone listening at {args.host}: {list(PORTS.values())}", flush=True)
+        print(f"Handshake: {'legacy direct' if args.legacy_direct else 'synthetic Samsung sequence'}", flush=True)
         print("iPad simulator: connect to 127.0.0.1. Physical iPad: use this computer's LAN IPv4.", flush=True)
         print("Fixture: 640x360, 15 FPS. Ctrl+C stops. This is NOT a Samsung compatibility test.", flush=True)
         await asyncio.Future()
@@ -238,6 +284,8 @@ def main():
     parser.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 for a physical iPad on your LAN")
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
     parser.add_argument("--fragment", action="store_true", help="fragment protocol headers to exercise the parser")
+    parser.add_argument("--legacy-direct", action="store_true",
+                        help="use legacy direct video setup instead of the synthetic Samsung handshake")
     args = parser.parse_args()
     try:
         asyncio.run(run(args))

@@ -60,7 +60,7 @@ swift test --package-path Packages/CarLifeCore
 bash Tools/check_on_mac.sh
 ```
 
-协议固定为有公开源码依据的旧版 **CarLife 1.0**。本仓库没有完成新版三星鉴权/加密适配。
+协议固定为 **CarLife 1.0**，iPad 应用采用已在三星 CarLife 8.6.6 上观察的结果确认与功能协商顺序。挑战响应与内容加密尚未实现，详见 [三星实测握手](SAMSUNG_HANDSHAKE.md)。
 
 模拟器编译能验证 Apple SDK 接口和工程配置；它不能证明三星车联能够连接，也不能代表真机无线发现、硬件解码和触控延迟。Windows 上的 `verify_project.py` 仅检查工程语法、文件引用、Info.plist 和 scheme，不执行 Swift 类型检查。
 

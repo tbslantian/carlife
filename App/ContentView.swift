@@ -134,7 +134,7 @@ struct ContentView: View {
                     Button("诊断日志") { model.showDiagnostics = true }
                 }
                 DebugConnectionPanel(model: model)
-                Text("当前支持旧版 CarLife 握手，S26 Ultra 兼容性待实机验证。iPad 静音接收音频；手机能否继续向车载蓝牙出声，需要单独测试。")
+                Text("使用三星 CarLife 1.0 协商流程。手机需先启动原生 CarLife 服务；已连接的蓝牙设备、首次使用同意页面会影响启动。iPad 显示与触控仍需实机验证，音频路由另测。")
                     .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

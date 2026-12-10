@@ -762,6 +762,42 @@ extension CLFeatureConfig: SwiftProtobuf.Message, SwiftProtobuf._MessageImplemen
     }
 }
 
+public struct CLAuthenResult: @unchecked Sendable {
+    public var result: Bool {
+        get { _result ?? false }
+        set { _result = newValue }
+    }
+    public var hasResult: Bool { _result != nil }
+    public mutating func clearResult() { _result = nil }
+    fileprivate var _result: Bool?
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+    public init() {}
+}
+
+extension CLAuthenResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+    public static let protoMessageName = "carlife.AuthenResult"
+    public static let _protobuf_nameMap: SwiftProtobuf._NameMap = [
+        1: .same(proto: "result"),
+    ]
+    public var isInitialized: Bool { _result != nil }
+    public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+        while let fieldNumber = try decoder.nextFieldNumber() {
+            switch fieldNumber {
+            case 1: try decoder.decodeSingularBoolField(value: &self._result)
+            default: break
+            }
+        }
+    }
+    public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+        if let value = _result { try visitor.visitSingularBoolField(value: value, fieldNumber: 1) }
+        try unknownFields.traverse(visitor: &visitor)
+    }
+    public static func ==(lhs: CLAuthenResult, rhs: CLAuthenResult) -> Bool {
+        if lhs._result != rhs._result { return false }
+        return lhs.unknownFields == rhs.unknownFields
+    }
+}
+
 public struct CLFeatureConfigList: @unchecked Sendable {
     public var cnt: Int32 {
         get { _cnt ?? 0 }

@@ -151,7 +151,7 @@ final class ReceiverEngine {
             }
         }
 
-        let session = CarLifeSession()
+        let session = CarLifeSession(profile: .samsung)
         self.session = session
         session.onSend = { [weak self] frame in
             if frame.channel == .command {

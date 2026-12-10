@@ -6,12 +6,21 @@ public enum CarLifeSessionState: String, Sendable {
     case idle, negotiating, awaitingVideo, streaming, failed
 }
 
+public enum CarLifeHandshakeProfile: Sendable {
+    /// Peers that initialize video immediately after device information.
+    case legacyDirect
+    /// The verified Samsung flow: authentication, features, then video.
+    case samsung
+}
+
 /// The vehicle side of the public, unencrypted CarLife 1.0 protocol.
 ///
 /// The transport must call every method on the same serial queue. Start only after
 /// all selected channel sockets are ready. A successful TCP connect is not a
 /// completed CarLife session: video is accepted only after the encoder reply.
-/// Modern Samsung authentication/encryption requires separate verified work.
+/// The optional Samsung mode waits for the phone's successful authentication
+/// result and its observed feature-readiness marker before initializing video.
+/// Challenge-response authentication and content encryption are not implemented.
 public final class CarLifeSession: @unchecked Sendable {
     public var onSend: ((CarLifeFrame) -> Void)?
     public var onStatus: ((String) -> Void)?
@@ -22,7 +31,9 @@ public final class CarLifeSession: @unchecked Sendable {
     public private(set) var logicalWidth: Int32 = 1280
     public private(set) var logicalHeight: Int32 = 720
 
-    private enum Phase { case stopped, version, deviceInfo, encoder, video }
+    private enum Phase {
+        case stopped, version, deviceInfo, authentication, features, featureConfirmation, encoder, video
+    }
     private var phase: Phase = .stopped
     private var active = false
     private var versionMatched = false
@@ -36,10 +47,13 @@ public final class CarLifeSession: @unchecked Sendable {
     private var heldTouch: (x: Int32, y: Int32)?
     private let now: () -> TimeInterval
     private let identifier: String
+    private let requireAuthenticationResult: Bool
 
     public init(identifier: String = UUID().uuidString,
+                profile: CarLifeHandshakeProfile = .legacyDirect,
                 now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.identifier = identifier
+        self.requireAuthenticationResult = profile == .samsung
         self.now = now
     }
 
@@ -103,9 +117,16 @@ public final class CarLifeSession: @unchecked Sendable {
             case .mdInfo:
                 guard phase == .deviceInfo else { return }
                 _ = try CLDeviceInfo(serializedBytes: frame.payload)
-                sendDeviceInfo()
-                guard active else { return }
-                initializeVideo()
+                if requireAuthenticationResult {
+                    phase = .authentication
+                    deadline = now() + 15
+                    update(.negotiating, "正在等待手机鉴权结果…")
+                    sendDeviceInfo()
+                } else {
+                    sendDeviceInfo()
+                    guard active else { return }
+                    initializeVideo()
+                }
 
             case .mdVideoEncoderInitDone:
                 guard phase == .encoder else { return }
@@ -131,16 +152,48 @@ public final class CarLifeSession: @unchecked Sendable {
 
             case .mdFeatureConfigRequest:
                 guard versionMatched else { return }
+                if requireAuthenticationResult,
+                   phase == .deviceInfo || phase == .authentication { return }
                 // Some old versions send this request with an empty payload.
                 if !frame.payload.isEmpty {
                     _ = try CLFeatureConfigList(serializedBytes: frame.payload)
                 }
+                if requireAuthenticationResult, phase == .features {
+                    phase = .featureConfirmation
+                    deadline = now() + 15
+                    update(.negotiating, "正在交换功能配置，等待手机准备视频…")
+                }
                 sendFeatureConfiguration()
+
+            case .mdFeatureConfigDone:
+                guard requireAuthenticationResult, phase == .featureConfirmation,
+                      frame.payload.isEmpty else { return }
+                // On the tested Samsung engine, 0x10022 follows the feature
+                // response. Do not let the same notification in another phase
+                // start or restart video, or extend the negotiation deadline.
+                initializeVideo()
 
             case .mdRSAKeyRequest, .mdAESKeyRequest, .mdEncryptReady:
                 fail("手机要求 CarLife 内容加密；当前仅实现公开的未加密协议，不能完成此版本的连接。")
 
-            case .mdAuthResponse, .mdAuthResult:
+            case .mdAuthResult:
+                guard versionMatched else { return }
+                if requireAuthenticationResult, phase == .deviceInfo { return }
+                let result = try CLAuthenResult(serializedBytes: frame.payload)
+                guard result.result else {
+                    fail("手机拒绝 CarLife 设备鉴权（result=false）。请导出诊断日志检查开发渠道与连接流程。")
+                    return
+                }
+                if requireAuthenticationResult, phase == .authentication {
+                    phase = .features
+                    deadline = now() + 15
+                    update(.negotiating, "手机鉴权已通过，等待功能配置请求…")
+                } else {
+                    onStatus?("手机鉴权已通过，回复确认。")
+                }
+                send(.huAuthAck)
+
+            case .mdAuthResponse:
                 fail("手机要求新版 CarLife 设备鉴权；当前尚未适配该鉴权流程。")
 
             case .mdConnectException:
@@ -165,6 +218,9 @@ public final class CarLifeSession: @unchecked Sendable {
             switch phase {
             case .version: detail = "协议版本回复"
             case .deviceInfo: detail = "手机设备信息；新版手机可能要求额外鉴权"
+            case .authentication: detail = "手机鉴权结果"
+            case .features: detail = "手机功能配置请求"
+            case .featureConfirmation: detail = "手机功能配置后的就绪通知"
             case .encoder: detail = "视频初始化回复；新版手机可能要求额外鉴权"
             case .video: detail = "首个视频数据包"
             case .stopped: return
@@ -248,7 +304,9 @@ public final class CarLifeSession: @unchecked Sendable {
         statistics.cuid = identifier
         statistics.versionName = "1.0.0"
         statistics.versionCode = 1
-        statistics.channel = "iPadCarLife-development"
+        // Locally assigned development channel in the tested engine's required
+        // 2xxxxxxx numeric format. This is not a manufacturer ID or certificate.
+        statistics.channel = "29990001"
         statistics.connectCount = 1
         statistics.connectSuccessCount = 0
         statistics.connectTime = 0

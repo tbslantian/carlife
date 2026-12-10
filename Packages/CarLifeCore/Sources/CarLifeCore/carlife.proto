@@ -70,6 +70,9 @@ message FeatureConfig {
   required string key = 1;
   required int32 value = 2;
 }
+message AuthenResult {
+  required bool result = 1;
+}
 message FeatureConfigList {
   required int32 cnt = 1;
   repeated FeatureConfig featureConfig = 2;

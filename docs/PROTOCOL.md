@@ -30,7 +30,9 @@ The implemented path uses the publicly documented legacy version **1.0**:
 5. MD `0x10008`, actual agreed video parameters; HU `0x18009`, start.
 6. MD VIDEO `0x20001`, complete Annex B access unit. Only decoded output is presented as an active display by the app.
 
-`0x1000F` is a request to initialize video again, not the encoder ACK. Heartbeats use VIDEO `0x20002`. Encoder reset `0x1800B` triggers reinitialization and another ACK requirement. Timeouts bound every initial handshake stage. Version rejection and newer auth/encryption requests stop with diagnostics; there is no invented successful authentication.
+`0x1000F` is a request to initialize video again, not the encoder ACK. Heartbeats use VIDEO `0x20002`. Encoder reset `0x1800B` triggers reinitialization and another ACK requirement. Timeouts bound every initial handshake stage. Version rejection and unsupported challenge/encryption requests stop with diagnostics; there is no invented successful authentication.
+
+The app now selects the explicit `.samsung` profile, validated against Samsung CarLife 8.6.6: after phone information, send HU information, require a present and true boolean authentication result (0x1004B), acknowledge with 0x1804C, answer feature request 0x10051, then wait for the observed empty 0x10022 before initializing video. False/missing authentication results fail. The statistics channel is the locally selected numeric development label 29990001; this satisfies the observed format check but makes no manufacturer-authorization claim. See [Samsung handshake](SAMSUNG_HANDSHAKE.md).
 
 MEDIA, TTS and VR sockets are parsed and drained. The app does not activate `AVAudioSession`, render PCM, record microphone audio, implement phone calls or force Bluetooth routing.
 

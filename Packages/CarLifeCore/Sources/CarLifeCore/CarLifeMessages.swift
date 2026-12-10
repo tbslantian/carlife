@@ -16,11 +16,16 @@ public enum CarLifeMessageID: UInt32, Sendable {
     case huVideoEncoderReset = 0x0001800B
     case mdVideoEncoderRequest = 0x0001000F
     case huStatisticsInfo = 0x00018027
+    // Observed after feature configuration on the tested Samsung legacy engine.
+    // This historically also identifies VR audio initialization; it is only
+    // used as an initialization barrier by the explicit Samsung session mode.
+    case mdFeatureConfigDone = 0x00010022
     case mdConnectException = 0x00010037
     case huAuthRequest = 0x00018048
     case mdAuthResponse = 0x00010049
     case huAuthResult = 0x0001804A
     case mdAuthResult = 0x0001004B
+    case huAuthAck = 0x0001804C
     case mdFeatureConfigRequest = 0x00010051
     case huFeatureConfigResponse = 0x00018052
     case mdExit = 0x00010059
