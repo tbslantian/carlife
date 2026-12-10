@@ -21,7 +21,7 @@
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>连接同一局域网内手机的 CarLife 服务，接收车联画面并发送触控操作。</string>
+    <string>连接同一局域网内手机的 CarLife 服务和已配对的音浪播放器，接收画面、发送触控与播放操作。</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

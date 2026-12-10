@@ -5,14 +5,16 @@ import UIKit
 @MainActor
 struct ContentView: View {
     @ObservedObject var model: ReceiverModel
+    @StateObject private var yinLang = YinLangRemoteClient()
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var isPhoneIPFocused: Bool
     @State private var showControls = false
     @State private var showManualConnection = false
+    @State private var showYinLang = false
     @State private var controlsDismissTask: Task<Void, Never>?
 
     private var isStreaming: Bool { model.snapshot.phase == .streaming }
-    private var isPresentingSheet: Bool { model.showDiagnostics || model.exportURL != nil }
+    private var isPresentingSheet: Bool { model.showDiagnostics || model.exportURL != nil || showYinLang }
     private var isImmersive: Bool { isStreaming && !isPresentingSheet }
 
     var body: some View {
@@ -36,13 +38,27 @@ struct ContentView: View {
         .onAppear {
             updateProjectionAppearance()
             model.startForegroundAutomation()
+            yinLang.setForeground(scenePhase == .active)
+            syncYinLangHost()
         }
-        .onChange(of: model.snapshot.phase) { _ in updateProjectionAppearance() }
+        .onChange(of: model.snapshot.phase) { _ in
+            updateProjectionAppearance()
+            syncYinLangHost()
+        }
+        .onChange(of: model.snapshot.host) { _ in syncYinLangHost() }
         .onChange(of: model.showDiagnostics) { _ in scheduleControlsDismissal() }
         .onChange(of: model.exportURL) { _ in scheduleControlsDismissal() }
         .onChange(of: model.displayMode) { _ in scheduleControlsDismissal() }
-        .onChange(of: scenePhase) { _ in scheduleControlsDismissal() }
-        .onDisappear { cancelControlsDismissal() }
+        .onChange(of: showYinLang) { _ in scheduleControlsDismissal() }
+        .onChange(of: scenePhase) { phase in
+            scheduleControlsDismissal()
+            yinLang.setForeground(phase == .active)
+        }
+        .onDisappear {
+            cancelControlsDismissal()
+            yinLang.setForeground(false)
+        }
+        .sheet(isPresented: $showYinLang) { yinLangPanel }
         .sheet(isPresented: $model.showDiagnostics) { diagnosticsPanel }
         .sheet(isPresented: Binding(get: { model.exportURL != nil }, set: { if !$0 { model.exportURL = nil } })) {
             if let url = model.exportURL { ShareSheet(items: [url]) }
@@ -67,10 +83,11 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .opacity(showControls ? 1 : 0.65)
             .accessibilityLabel(showControls ? "收起车联控制" : "打开车联控制")
-            .accessibilityHint("显示返回、主页、日志和断开连接按钮")
+            .accessibilityHint("显示返回、主页、音浪、日志和断开连接按钮")
             .accessibilityIdentifier("projectionControls")
 
             if showControls {
+                ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 8) {
                         Circle().fill(.green).frame(width: 7, height: 7)
@@ -105,6 +122,14 @@ struct ContentView: View {
                     }
                     Button {
                         cancelControlsDismissal()
+                        showYinLang = true
+                    } label: {
+                        Label("音浪", systemImage: "music.note")
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                    }
+                    .accessibilityIdentifier("openYinLang")
+                    Button {
+                        cancelControlsDismissal()
                         model.showDiagnostics = true
                     } label: {
                         Label("诊断日志", systemImage: "waveform.path.ecg")
@@ -126,6 +151,8 @@ struct ContentView: View {
                 }
                 .buttonStyle(.bordered)
                 .padding(16)
+                }
+                .frame(maxHeight: min(500, max(160, UIScreen.main.bounds.height - 110)))
                 .frame(width: 292)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
                 .transition(.opacity.combined(with: .move(edge: .trailing)))
@@ -136,6 +163,11 @@ struct ContentView: View {
     private func updateProjectionAppearance() {
         hideControls()
         if isStreaming { dismissKeyboard() }
+    }
+
+    private func syncYinLangHost() {
+        guard isStreaming else { return }
+        yinLang.useCarLifeHost(model.snapshot.host)
     }
 
     private var displayModeExplanation: String {
@@ -282,6 +314,7 @@ struct ContentView: View {
                     Spacer()
                     Button("诊断日志") { model.showDiagnostics = true }
                 }
+                YinLangRemoteCard(client: yinLang)
                 DebugConnectionPanel(model: model)
                 Text("默认完整等比例显示，点右上角可切换裁剪铺满。自动连接在本应用前台工作；手动断开会暂停，点击“继续自动连接”恢复。三星车联服务需由手机启动，本应用不能从局域网唤醒它。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -290,6 +323,25 @@ struct ContentView: View {
             .padding(28).frame(maxWidth: 740)
             .background(Color(white: 0.10), in: RoundedRectangle(cornerRadius: 24))
             .padding(24).frame(maxWidth: .infinity)
+        }
+    }
+
+    private var yinLangPanel: some View {
+        NavigationStack {
+            ScrollView {
+                YinLangRemoteCard(client: yinLang)
+                    .padding(24)
+                    .frame(maxWidth: 680)
+                    .frame(maxWidth: .infinity)
+            }
+            .navigationTitle("音浪")
+            .statusBar(hidden: false)
+            .persistentSystemOverlays(.automatic)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showYinLang = false }
+                }
+            }
         }
     }
 

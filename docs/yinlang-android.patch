@@ -1,0 +1,548 @@
+--- /dev/null
++++ b/app/src/main/java/app/soundshelf/YinLangRemoteServer.java
+@@ -0,0 +1,325 @@
++package app.soundshelf;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.io.IOException;
++import java.net.InetAddress;
++import java.net.InetSocketAddress;
++import java.net.ServerSocket;
++import java.net.Socket;
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++import java.security.SecureRandom;
++import java.util.HashMap;
++import java.util.LinkedHashMap;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++import java.util.UUID;
++import java.util.concurrent.ArrayBlockingQueue;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.FutureTask;
++import java.util.concurrent.Executors;
++import java.util.concurrent.ScheduledExecutorService;
++import java.util.concurrent.ScheduledFuture;
++import java.util.concurrent.ThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++import org.json.JSONObject;
++
++/** Explicitly paired LAN remote for this application's player. No audio or file serving. */
++final class YinLangRemoteServer {
++    static final int PORT = 7980;
++    private static final int HEADER_LIMIT = 8192, BODY_LIMIT = 2048, ART_LIMIT = 2 * 1024 * 1024;
++    private static final Handler MAIN = new Handler(Looper.getMainLooper());
++    private static YinLangRemoteServer instance;
++    private static volatile String state = "未开启";
++    private final String token, deviceID;
++    private final ServerSocket listener;
++    private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
++    private final ScheduledExecutorService timeouts = Executors.newSingleThreadScheduledExecutor(runnable -> {
++        Thread thread = new Thread(runnable, "YinLang remote deadlines");
++        thread.setDaemon(true);
++        return thread;
++    });
++    private final ThreadPoolExecutor clients = new ThreadPoolExecutor(2, 4, 20, TimeUnit.SECONDS,
++        new ArrayBlockingQueue<>(4), runnable -> {
++            Thread thread = new Thread(runnable, "YinLang remote request");
++            thread.setDaemon(true);
++            return thread;
++        });
++    // Accessed only on Android's main thread. Receipts prevent replay after a lost HTTP response.
++    private final LinkedHashMap<String, Receipt> receipts = new LinkedHashMap<>();
++    private volatile boolean closed;
++
++    private record Receipt(String fingerprint, int status) {}
++    private record Reply(int status, String type, byte[] body) {
++        static Reply empty(int status) { return new Reply(status, "application/json", new byte[0]); }
++        static Reply json(JSONObject value) {
++            return new Reply(200, "application/json; charset=utf-8", value.toString().getBytes(StandardCharsets.UTF_8));
++        }
++    }
++
++    private static SharedPreferences preferences(Context context) {
++        return context.getApplicationContext().getSharedPreferences("yinlang-car-remote", Context.MODE_PRIVATE);
++    }
++    static boolean enabled(Context context) { return preferences(context).getBoolean("enabled", false); }
++    static synchronized void setEnabled(Context context, boolean enabled) {
++        preferences(context).edit().putBoolean("enabled", enabled).apply();
++        sync(context);
++    }
++    static synchronized void rotatePairing(Context context) {
++        preferences(context).edit().putString("token", newToken()).apply();
++        if (instance != null) { instance.close(); instance = null; }
++        sync(context);
++    }
++    private static String newToken() {
++        byte[] bytes = new byte[32];
++        new SecureRandom().nextBytes(bytes);
++        StringBuilder value = new StringBuilder(64);
++        for (byte b : bytes) value.append(String.format(Locale.ROOT, "%02x", b & 255));
++        return value.toString();
++    }
++    private static synchronized void ensureIdentity(Context context) {
++        SharedPreferences prefs = preferences(context);
++        var edit = prefs.edit();
++        if (!prefs.contains("token")) edit.putString("token", newToken());
++        if (!prefs.contains("device")) edit.putString("device", UUID.randomUUID().toString());
++        edit.apply();
++    }
++    static synchronized void sync(Context context) {
++        if (!enabled(context)) {
++            if (instance != null) instance.close();
++            instance = null;
++            state = "未开启";
++            return;
++        }
++        if (instance != null && !instance.closed) return;
++        ensureIdentity(context);
++        try {
++            SharedPreferences prefs = preferences(context);
++            instance = new YinLangRemoteServer(prefs.getString("token", ""), prefs.getString("device", ""));
++            state = "已开启，等待已配对的 iPad";
++        } catch (IOException error) { state = "端口 7980 暂不可用，请关闭后重试"; }
++    }
++    static String statusText() { return state; }
++    static synchronized String pairingLink(Context context, String ipv4) {
++        if (!localIPv4(ipv4)) throw new IllegalArgumentException("请选择本机局域网 IPv4 地址");
++        ensureIdentity(context);
++        SharedPreferences prefs = preferences(context);
++        return "yinlang-remote://pair?host=" + ipv4 + "&port=" + PORT + "&device="
++            + prefs.getString("device", "") + "&token=" + prefs.getString("token", "");
++    }
++    static boolean localIPv4(String value) {
++        if (value == null || !value.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) return false;
++        String[] parts = value.split("\\.");
++        int[] n = new int[4];
++        for (int i = 0; i < 4; i++) {
++            n[i] = Integer.parseInt(parts[i]);
++            if (n[i] > 255 || !Integer.toString(n[i]).equals(parts[i])) return false;
++        }
++        return n[3] != 255 && (n[0] == 10 || n[0] == 172 && n[1] >= 16 && n[1] <= 31
++            || n[0] == 192 && n[1] == 168 || n[0] == 169 && n[1] == 254);
++    }
++    private YinLangRemoteServer(String token, String deviceID) throws IOException {
++        this.token = token;
++        this.deviceID = deviceID;
++        listener = new ServerSocket();
++        try {
++            listener.setReuseAddress(true);
++            listener.bind(new InetSocketAddress(InetAddress.getByName("0.0.0.0"), PORT), 8);
++        } catch (IOException error) {
++            listener.close();
++            throw error;
++        }
++        Thread thread = new Thread(this::accept, "YinLang remote listener");
++        thread.setDaemon(true);
++        thread.start();
++    }
++    private void close() {
++        closed = true;
++        try { listener.close(); } catch (IOException ignored) {}
++        for (Socket socket : sockets) try { socket.close(); } catch (IOException ignored) {}
++        clients.shutdownNow();
++        timeouts.shutdownNow();
++    }
++    private void accept() {
++        while (!closed) {
++            Socket socket = null;
++            try {
++                socket = listener.accept();
++                if (!(socket.getInetAddress().isSiteLocalAddress() || socket.getInetAddress().isLinkLocalAddress())) {
++                    socket.close();
++                    continue;
++                }
++                socket.setSoTimeout(3000);
++                sockets.add(socket);
++                if (closed) {
++                    sockets.remove(socket);
++                    socket.close();
++                    break;
++                }
++                Socket client = socket;
++                clients.execute(() -> serve(client));
++            } catch (Exception ignored) {
++                if (socket != null) {
++                    sockets.remove(socket);
++                    try { socket.close(); } catch (IOException ignoredClose) {}
++                }
++                if (!closed && listener.isClosed()) break;
++            }
++        }
++    }
++    private void serve(Socket socket) {
++        ScheduledFuture<?> timeout = null;
++        try (socket) {
++            timeout = timeouts.schedule(() -> {
++                try { socket.close(); } catch (IOException ignored) {}
++            }, 6, TimeUnit.SECONDS);
++            Reply reply;
++            try { reply = request(socket.getInputStream()); }
++            catch (IllegalArgumentException error) { reply = Reply.empty(400); }
++            catch (Exception error) { reply = Reply.empty(503); }
++            String header = "HTTP/1.1 " + reply.status + " " + reason(reply.status)
++                + "\r\nContent-Type: " + reply.type + "\r\nContent-Length: " + reply.body.length
++                + "\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n";
++            socket.getOutputStream().write(header.getBytes(StandardCharsets.US_ASCII));
++            socket.getOutputStream().write(reply.body);
++        } catch (Exception ignored) {
++            // Never log the request: it contains a pairing credential.
++        } finally {
++            if (timeout != null) timeout.cancel(false);
++            sockets.remove(socket);
++        }
++    }
++    private Reply request(InputStream input) throws Exception {
++        long deadline = SystemClock.elapsedRealtime() + 3000;
++        var bytes = new ByteArrayOutputStream();
++        int tail = 0;
++        while (bytes.size() < HEADER_LIMIT) {
++            if (SystemClock.elapsedRealtime() > deadline) return Reply.empty(408);
++            int b = input.read();
++            if (b < 0) return Reply.empty(400);
++            bytes.write(b);
++            tail = (tail << 8) | b;
++            if (tail == 0x0d0a0d0a) break;
++        }
++        if (tail != 0x0d0a0d0a) return Reply.empty(431);
++        String[] lines = new String(bytes.toByteArray(), StandardCharsets.US_ASCII).split("\r\n");
++        String[] first = lines[0].split(" ");
++        if (first.length != 3 || !first[2].equals("HTTP/1.1")) return Reply.empty(400);
++        Map<String, String> headers = new HashMap<>();
++        for (int i = 1; i < lines.length; i++) {
++            int colon = lines[i].indexOf(':');
++            if (colon <= 0) return Reply.empty(400);
++            String key = lines[i].substring(0, colon).toLowerCase(Locale.ROOT);
++            if (headers.put(key, lines[i].substring(colon + 1).trim()) != null) return Reply.empty(400);
++        }
++        if (closed) return Reply.empty(503);
++        String auth = headers.getOrDefault("authorization", "");
++        if (!MessageDigest.isEqual(auth.getBytes(StandardCharsets.UTF_8),
++            ("Bearer " + token).getBytes(StandardCharsets.UTF_8))) return Reply.empty(401);
++        // Native app only. No browser/CORS, proxy, URL fetching, filesystem or general execution API.
++        if (headers.containsKey("origin") || headers.containsKey("transfer-encoding")) return Reply.empty(400);
++        int length = Integer.parseInt(headers.getOrDefault("content-length", "0"));
++        if (length < 0 || length > BODY_LIMIT) return Reply.empty(413);
++        if (first[0].equals("GET") && length == 0) {
++            if (first[1].equals("/v1/status")) return onMain(this::status);
++            if (first[1].equals("/v1/artwork")) return onMain(() -> {
++                PlaybackService player = PlaybackService.active;
++                if (player == null || !player.hasTrack()) return Reply.empty(404);
++                byte[] image = player.remoteArtworkJPEG();
++                return image.length == 0 || image.length > ART_LIMIT ? Reply.empty(404)
++                    : new Reply(200, "image/jpeg", image);
++            });
++        } else if (first[0].equals("POST") && first[1].equals("/v1/command")) {
++            if (!headers.getOrDefault("content-type", "").toLowerCase(Locale.ROOT).startsWith("application/json"))
++                return Reply.empty(415);
++            byte[] body = new byte[length];
++            int count = 0;
++            while (count < length) {
++                if (SystemClock.elapsedRealtime() > deadline) return Reply.empty(408);
++                int read = input.read(body, count, length - count);
++                if (read < 0) return Reply.empty(400);
++                count += read;
++            }
++            JSONObject command = new JSONObject(new String(body, StandardCharsets.UTF_8));
++            String action = command.optString("command"), id = command.optString("requestID"), revision = command.optString("trackRevision");
++            if (!Set.of("play", "pause", "previous", "next").contains(action) || revision.length() > 128) return Reply.empty(400);
++            try { UUID.fromString(id); } catch (IllegalArgumentException error) { return Reply.empty(400); }
++            return onMain(() -> command(action, id, revision));
++        }
++        return Reply.empty(404);
++    }
++    private Reply onMain(java.util.concurrent.Callable<Reply> action) throws Exception {
++        FutureTask<Reply> task = new FutureTask<>(() -> closed ? Reply.empty(503) : action.call());
++        MAIN.post(task);
++        try { return task.get(1500, TimeUnit.MILLISECONDS); }
++        finally { if (!task.isDone()) { task.cancel(false); MAIN.removeCallbacks(task); } }
++    }
++    private Reply status() throws Exception {
++        PlaybackService p = PlaybackService.active;
++        boolean track = p != null && p.hasTrack();
++        MediaEntry entry = track ? p.entries().get(p.index()) : null;
++        return Reply.json(new JSONObject().put("protocol", "yinlang-remote").put("version", 1)
++            .put("deviceID", deviceID).put("hasTrack", track)
++            .put("trackRevision", track ? p.remoteTrackRevision() : "")
++            .put("title", track ? shortText(p.title.isEmpty() ? entry.title() : p.title) : "")
++            .put("artist", track ? shortText(entry.subtitle()) : "")
++            .put("album", track ? album(entry) : "")
++            .put("playing", track && p.playing()).put("preparing", track && p.preparing())
++            .put("positionMs", track ? Math.max(0, p.position()) : 0)
++            .put("durationMs", track ? Math.max(0, p.duration()) : 0)
++            .put("artworkRevision", track ? p.remoteArtworkRevision() : "")
++            .put("canPrevious", track).put("canNext", track));
++    }
++    private static String album(MediaEntry entry) {
++        Object value = entry.raw().opt("albumName");
++        if (value == null) value = entry.raw().opt("album");
++        if (value instanceof JSONObject json) value = json.optString("name");
++        return value instanceof String text ? shortText(text) : "";
++    }
++    private static String shortText(String text) { return text == null ? "" : text.substring(0, Math.min(1024, text.length())); }
++    private Reply command(String action, String id, String revision) {
++        String fingerprint = action + ":" + revision;
++        Receipt previous = receipts.get(id);
++        if (previous != null) return Reply.empty(previous.fingerprint.equals(fingerprint) ? previous.status : 409);
++        PlaybackService p = PlaybackService.active;
++        if (p == null || !p.hasTrack()) return Reply.empty(503);
++        if (!p.remoteTrackRevision().equals(revision)) return Reply.empty(409);
++        // Claim once before dispatch. A lost response must never make a skip run twice.
++        receipts.put(id, new Receipt(fingerprint, 204));
++        if (receipts.size() > 64) receipts.remove(receipts.keySet().iterator().next());
++        try {
++            switch (action) {
++                case "play" -> p.resume();
++                case "pause" -> p.pause();
++                case "previous" -> p.skip(-1);
++                case "next" -> p.skip(1);
++            }
++        } catch (RuntimeException error) {
++            receipts.put(id, new Receipt(fingerprint, 503));
++            return Reply.empty(503);
++        }
++        return Reply.empty(204);
++    }
++    private static String reason(int status) {
++        return switch (status) {
++            case 200 -> "OK";
++            case 204 -> "No Content";
++            case 401 -> "Unauthorized";
++            case 404 -> "Not Found";
++            case 408 -> "Request Timeout";
++            case 409 -> "Conflict";
++            case 413 -> "Content Too Large";
++            case 415 -> "Unsupported Media Type";
++            case 431 -> "Request Header Fields Too Large";
++            case 503 -> "Service Unavailable";
++            default -> "Bad Request";
++        };
++    }
++}
+--- /dev/null
++++ b/app/src/main/java/app/soundshelf/YinLangRemoteDialog.java
+@@ -0,0 +1,139 @@
++package app.soundshelf;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.ClipData;
++import android.content.ClipboardManager;
++import android.os.Handler;
++import android.os.Looper;
++import android.widget.Button;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.Switch;
++import android.widget.TextView;
++import android.widget.Toast;
++import java.net.Inet4Address;
++import java.net.NetworkInterface;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/** Explicit, local pairing controls for the companion iPad music card. */
++final class YinLangRemoteDialog {
++    private YinLangRemoteDialog() {}
++
++    static void show(Activity activity) {
++        var main = new Handler(Looper.getMainLooper());
++        var content = new LinearLayout(activity);
++        content.setOrientation(LinearLayout.VERTICAL);
++        int padding = dp(activity, 20);
++        content.setPadding(padding, dp(activity, 8), padding, padding);
++        var enabled = new Switch(activity);
++        enabled.setText("允许 CarLifePad 遥控");
++        enabled.setChecked(YinLangRemoteServer.enabled(activity));
++        content.addView(enabled, new LinearLayout.LayoutParams(-1, dp(activity, 56)));
++        var note = new TextView(activity);
++        note.setText("仅用于同一 Wi-Fi 或手机热点内已配对的 iPad。可读取当前歌名和封面，控制播放、暂停及切歌；声音仍由手机的当前音频设备播放。\n\n首次使用：开启此选项，复制下方配对链接，在 CarLifePad 的音浪卡片中粘贴。配对链接仅交给自己的 iPad。音浪进程退出后，请先重新打开音浪。");
++        note.setTextSize(14);
++        content.addView(note);
++        var status = new TextView(activity);
++        status.setTextSize(14);
++        status.setPadding(0, dp(activity, 18), 0, dp(activity, 8));
++        content.addView(status);
++        var addresses = new LinearLayout(activity);
++        addresses.setOrientation(LinearLayout.VERTICAL);
++        content.addView(addresses);
++        var reset = new Button(activity);
++        reset.setText("重新配对（使旧链接失效）");
++        content.addView(reset);
++        var scroll = new ScrollView(activity);
++        scroll.addView(content);
++        var dialog = new AlertDialog.Builder(activity).setTitle("CarLifePad · 音浪")
++            .setView(scroll).setNegativeButton("关闭", null).setNeutralButton("刷新地址", null).create();
++        Runnable refresh = () -> {
++            boolean isEnabled = YinLangRemoteServer.enabled(activity);
++            status.setText(isEnabled ? YinLangRemoteServer.statusText() : "遥控已关闭");
++            addresses.removeAllViews();
++            List<String> hosts = localAddresses();
++            if (hosts.isEmpty()) {
++                var empty = new TextView(activity);
++                empty.setText("尚未取得局域网 IPv4，请连接 Wi-Fi 或开启手机热点后刷新。");
++                addresses.addView(empty);
++            }
++            for (String host : hosts) {
++                var copy = new Button(activity);
++                copy.setText("复制配对链接 · " + host);
++                copy.setAllCaps(false);
++                copy.setEnabled(isEnabled);
++                copy.setOnClickListener(view -> {
++                    if (!YinLangRemoteServer.enabled(activity)) return;
++                    try {
++                        String link = YinLangRemoteServer.pairingLink(activity, host);
++                        ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
++                        if (clipboard == null) throw new IllegalStateException();
++                        var clip = ClipData.newPlainText("CarLifePad 音浪配对", link);
++                        var extras = new android.os.PersistableBundle();
++                        extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
++                        clip.getDescription().setExtras(extras);
++                        clipboard.setPrimaryClip(clip);
++                        Toast.makeText(activity, "已复制；请在自己的 iPad 音浪卡片中粘贴", Toast.LENGTH_SHORT).show();
++                    } catch (Exception failure) {
++                        Toast.makeText(activity, "无法复制配对链接，请刷新后重试", Toast.LENGTH_SHORT).show();
++                    }
++                });
++                addresses.addView(copy);
++            }
++            reset.setEnabled(isEnabled);
++        };
++        enabled.setOnCheckedChangeListener((view, checked) -> {
++            YinLangRemoteServer.setEnabled(activity, checked);
++            refresh.run();
++        });
++        reset.setOnClickListener(view -> new AlertDialog.Builder(activity).setTitle("重新配对？")
++            .setMessage("已有 iPad 将无法继续控制，需要重新复制并粘贴新的配对链接。")
++            .setNegativeButton("取消", null).setPositiveButton("重新配对", (window, which) -> {
++                YinLangRemoteServer.rotatePairing(activity);
++                refresh.run();
++                Toast.makeText(activity, "旧配对已失效，请复制新链接", Toast.LENGTH_SHORT).show();
++            }).show());
++        Runnable pollStatus = new Runnable() {
++            @Override public void run() {
++                if (!dialog.isShowing()) return;
++                status.setText(YinLangRemoteServer.enabled(activity) ? YinLangRemoteServer.statusText() : "遥控已关闭");
++                main.postDelayed(this, 1000);
++            }
++        };
++        dialog.setOnShowListener(window -> {
++            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> refresh.run());
++            refresh.run();
++            main.postDelayed(pollStatus, 1000);
++        });
++        dialog.setOnDismissListener(window -> main.removeCallbacks(pollStatus));
++        dialog.show();
++    }
++
++    private static List<String> localAddresses() {
++        var hosts = new ArrayList<String>();
++        try {
++            for (NetworkInterface network : Collections.list(NetworkInterface.getNetworkInterfaces())) {
++                if (!network.isUp() || network.isLoopback()) continue;
++                String name = network.getName().toLowerCase(java.util.Locale.ROOT);
++                // Do not offer cellular or VPN addresses as a local pairing target.
++                if (!name.contains("wlan") && !name.startsWith("wifi") && !name.startsWith("ap")
++                    && !name.startsWith("eth") && !name.startsWith("en")) continue;
++                for (var address : Collections.list(network.getInetAddresses())) {
++                    if (address instanceof Inet4Address && !address.isLoopbackAddress()
++                        && (address.isSiteLocalAddress() || address.isLinkLocalAddress())) {
++                        String host = address.getHostAddress();
++                        if (host != null && !hosts.contains(host)) hosts.add(host);
++                    }
++                }
++            }
++        } catch (Exception ignored) { }
++        return hosts;
++    }
++
++    private static int dp(Activity activity, int value) {
++        return Math.round(value * activity.getResources().getDisplayMetrics().density);
++    }
++}
+--- a/app/src/main/java/app/soundshelf/MainActivity.java
++++ b/app/src/main/java/app/soundshelf/MainActivity.java
+@@ -382,6 +382,7 @@
+         setContentView(pageContainer);
+         screen = this::home;
+         screen.run();
++        YinLangRemoteServer.sync(this);
+     }
+     private void observePageInsets(LinearLayout page) {
+         page.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> updateEdgeBackHandle());
+@@ -5877,6 +5878,7 @@
+         row(body, "音乐设置", "LX 音源与优先音质", "", UiIcon.Kind.SETTINGS, () -> open(this::musicSettings));
+         row(body, "播放设置", "无缝播放 · 交叉淡入淡出", "", UiIcon.Kind.SETTINGS, () -> playbackSettings(null));
+         row(body, "音频输出", "驱动、采样规格与 USB DAC", "", UiIcon.Kind.SETTINGS, this::showAudioOutputs);
++        row(body, "CarLifePad 遥控", "iPad 显示歌名与封面 · 播放及切歌", "", UiIcon.Kind.SETTINGS, () -> YinLangRemoteDialog.show(this));
+         section("存储");
+         row(body, "缓存管理", "音乐 " + cacheLimit(false) + " · 有声书 " + cacheLimit(true), "", () -> open(this::cacheSettings));
+         row(body, "下载管理", "选择本机歌曲下载目录", "", UiIcon.Kind.DOWNLOAD, () -> open(this::downloadSettings));
+--- a/app/src/main/java/app/soundshelf/PlaybackService.java
++++ b/app/src/main/java/app/soundshelf/PlaybackService.java
+@@ -112,6 +112,7 @@
+     private int buffered;
+     private boolean pausedForFocus;
+     private int selection;
++    private final String remoteInstanceID = java.util.UUID.randomUUID().toString();
+     private Bitmap artwork;
+     private byte[] artworkJpeg = new byte[0];
+     private AirPlaySession metadataTarget;
+@@ -313,6 +314,7 @@
+         }, handler);
+         session.setActive(true);
+         handler.postDelayed(ticker, 5000);
++        YinLangRemoteServer.sync(this);
+     }
+ 
+     private AudioFocusRequest createAudioFocus(boolean pauseWhenDucked) {
+@@ -2110,6 +2112,28 @@
+     }
+ 
+     Bitmap artwork() { return artwork; }
++
++    // Access only on the main thread, like the existing playback state getters.
++    String remoteTrackRevision() { return remoteInstanceID + ":" + selection; }
++    byte[] remoteArtworkJPEG() { return artworkJpeg.clone(); }
++    String remoteArtworkRevision() {
++        // artworkJpeg is replaced, never mutated. Cache by identity to avoid hashing
++        // the same cover repeatedly while the companion polls playback position.
++        if (remoteArtworkBytes != artworkJpeg) {
++            remoteArtworkBytes = artworkJpeg;
++            try {
++                byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(artworkJpeg);
++                var hex = new StringBuilder(digest.length * 2);
++                for (byte value : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", value & 0xff));
++                remoteArtworkHash = hex.toString();
++            } catch (java.security.NoSuchAlgorithmException impossible) {
++                throw new IllegalStateException(impossible);
++            }
++        }
++        return remoteArtworkHash;
++    }
++    private byte[] remoteArtworkBytes;
++    private String remoteArtworkHash = "";
+ 
+     private void loadArtwork(MediaEntry entry, int revision) {
+         if (artworkTask != null) { artworkTask.cancel(true); artworkTask = null; }
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -8,8 +8,8 @@
+         applicationId 'app.soundshelf'
+         minSdk 28
+         targetSdk 36
+-        versionCode 85
+-        versionName '0.8.38'
++        versionCode 86
++        versionName '0.8.39'
+         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86' }
+         externalNativeBuild {
+             cmake { arguments '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON' }
