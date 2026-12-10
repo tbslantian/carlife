@@ -316,6 +316,9 @@ final class ReceiverModel: ObservableObject {
 
     private func publishDebugSnapshot() {
         // No access token, raw media, device identifiers or payloads in this API.
+        let automaticTarget: String = automatic.currentHost ?? ""
+        let automaticNetworkKey: String = currentNetworkKey ?? ""
+        let automaticRetryDelay: TimeInterval = nextAutomaticRetry ?? 0
         debugServer.update(snapshot: [
             "appVersion": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
             "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?",
@@ -331,8 +334,8 @@ final class ReceiverModel: ObservableObject {
                 "height": Double(projectionView.videoView.videoContentRect.height)],
             "includeDataChannel": includeDataChannel, "autoReconnect": automaticallyConnect,
             "automaticConnection": ["enabled": automaticallyConnect, "paused": automaticPaused,
-                "status": automaticStatus, "target": automatic.currentHost ?? "",
-                "network": currentNetworkKey ?? "", "nextRetrySeconds": nextAutomaticRetry ?? 0],
+                "status": automaticStatus, "target": automaticTarget,
+                "network": automaticNetworkKey, "nextRetrySeconds": automaticRetryDelay],
             "receivedBytes": snapshot.receivedBytes, "sentBytes": snapshot.sentBytes,
             "videoPackets": snapshot.videoPackets, "decodedFrames": snapshot.decodedFrames,
             "videoStatistics": [
