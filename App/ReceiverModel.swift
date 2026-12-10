@@ -47,6 +47,7 @@ final class ReceiverModel: ObservableObject {
     private var didSeedLegacyAddress = false
     private var currentNetworkKey: String?
     private var backgrounded = false
+    private var nativeInterfaceVisible = false
     private var submittedDisplayFrames = 0
     private var replacedDisplayFrames = 0
     private var displayRecoveries = 0
@@ -310,8 +311,13 @@ final class ReceiverModel: ObservableObject {
 
     private func updateIdleTimer() {
         UIApplication.shared.isIdleTimerDisabled =
-            (busy || debugState.isRunning || debugState.isStarting ||
+            (nativeInterfaceVisible || busy || debugState.isRunning || debugState.isStarting ||
              (automaticallyConnect && !automaticPaused)) && !backgrounded
+    }
+
+    func setNativeInterfaceVisible(_ visible: Bool) {
+        nativeInterfaceVisible = visible
+        updateIdleTimer()
     }
 
     private func publishDebugSnapshot() {

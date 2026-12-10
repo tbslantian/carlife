@@ -20,6 +20,12 @@ struct RemoteTouchEvent: Sendable {
 final class RemoteTouchContainerView: UIView {
     var onTouch: ((RemoteTouchEvent) -> Void)?
     var onViewportChanged: ((CGSize) -> Void)?
+    var remoteInputEnabled = true {
+        didSet {
+            if !remoteInputEnabled { releaseTouch() }
+            isUserInteractionEnabled = remoteInputEnabled
+        }
+    }
     var streamSize = CGSize(width: 1920, height: 1080) {
         didSet { if oldValue != streamSize { releaseTouch() } }
     }
@@ -85,7 +91,7 @@ final class RemoteTouchContainerView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard trackedTouch == nil, let touch = touches.first,
+        guard remoteInputEnabled, trackedTouch == nil, let touch = touches.first,
               let point = map(touch.location(in: self), mustBeInside: true) else { return }
         trackedTouch = touch
         lastPoint = point

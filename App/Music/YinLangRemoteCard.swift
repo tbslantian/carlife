@@ -6,6 +6,7 @@ import UIKit
 @MainActor
 struct YinLangRemoteCard: View {
     @ObservedObject var client: YinLangRemoteClient
+    var showsPlayback = true
     @State private var showPairing = false
     @State private var pairingLink = ""
     @State private var pairingError: String?
@@ -16,7 +17,7 @@ struct YinLangRemoteCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Label("音浪", systemImage: "music.note").font(.title2.bold())
+                Label(showsPlayback ? "音浪" : "音浪配对", systemImage: "music.note").font(.title2.bold())
                 Spacer()
                 if client.isPaired {
                     Button("重新配对") { showPairing.toggle() }
@@ -29,7 +30,7 @@ struct YinLangRemoteCard: View {
                 .foregroundStyle(client.isConnected ? Color.green : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if client.isPaired {
+            if client.isPaired && showsPlayback {
                 playback
             }
 

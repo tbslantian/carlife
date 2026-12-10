@@ -22,6 +22,47 @@ struct YinLangPlaybackStatus: Decodable {
     let artworkRevision: String
     let canPrevious: Bool
     let canNext: Bool
+    let capabilities: [String]?
+}
+
+struct YinLangLyricLine: Decodable, Identifiable {
+    let id: Int
+    let timeMs: Int
+    let text: String
+    let translation: String
+}
+
+struct YinLangLyrics: Decodable {
+    let trackRevision: String
+    let loading: Bool
+    let lines: [YinLangLyricLine]
+    let truncated: Bool
+}
+
+struct YinLangQueueItem: Decodable, Identifiable {
+    let id: String
+    let index: Int
+    let title: String
+    let artist: String
+    let isCurrent: Bool
+}
+
+struct YinLangQueue: Decodable {
+    let queueRevision: String
+    let items: [YinLangQueueItem]
+    let truncated: Bool
+}
+
+struct YinLangLibraryItem: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let artist: String
+}
+
+struct YinLangFavorites: Decodable {
+    let revision: String
+    let items: [YinLangLibraryItem]
+    let truncated: Bool
 }
 
 private enum MusicRemoteError: LocalizedError {
@@ -113,6 +154,11 @@ final class YinLangRemoteClient: ObservableObject {
     @Published private(set) var isPaired = false
     @Published private(set) var isConnected = false
     @Published private(set) var isBusy = false
+    @Published private(set) var lyrics: YinLangLyrics?
+    @Published private(set) var queue: YinLangQueue?
+    @Published private(set) var favorites: YinLangFavorites?
+    @Published private(set) var libraryMessage = ""
+    @Published private(set) var lyricsMessage = ""
     private var pairing: MusicPairing?
     private var foreground = false
     private var carLifeHost: String?
@@ -122,6 +168,9 @@ final class YinLangRemoteClient: ObservableObject {
     private var generation = 0
     private var pairingRejected = false
     private var requests = MusicRequestPool()
+    private var musicPageVisible = false
+    private var lastLibraryUpdate = Date.distantPast
+    private var lastLyricsUpdate = Date.distantPast
 
     init() {
         pairing = MusicPairingStore.read()
@@ -146,6 +195,12 @@ final class YinLangRemoteClient: ObservableObject {
         startPolling()
     }
 
+    func setMusicPageVisible(_ visible: Bool) {
+        guard musicPageVisible != visible else { return }
+        musicPageVisible = visible
+        if visible { lastLibraryUpdate = .distantPast; lastLyricsUpdate = .distantPast }
+    }
+
     func pair(link: String) async throws {
         guard !isBusy, foreground else { throw MusicRemoteError.unavailable }
         let proposed = try MusicPairing.parse(link)
@@ -168,6 +223,7 @@ final class YinLangRemoteClient: ObservableObject {
             artwork = nil
             artworkRevision = ""
             status = snapshot
+            clearDetails()
             isConnected = true
             connectionMessage = "已连接手机音浪 · 声音由手机播放"
         } catch is CancellationError { throw MusicRemoteError.unavailable }
@@ -183,6 +239,7 @@ final class YinLangRemoteClient: ObservableObject {
         pairing = nil
         pairingRejected = false
         status = nil
+        clearDetails()
         artwork = nil
         artworkRevision = ""
         activeHost = nil
@@ -192,25 +249,49 @@ final class YinLangRemoteClient: ObservableObject {
     }
 
     func send(_ command: String) async {
-        guard foreground, isConnected, !isBusy, ["play", "pause", "previous", "next"].contains(command),
-              let pairing, let host = activeHost, let snapshot = status, snapshot.hasTrack else { return }
+        guard ["play", "pause", "previous", "next"].contains(command), let snapshot = status, snapshot.hasTrack else { return }
+        await performCommand(["command": command, "trackRevision": snapshot.trackRevision])
+    }
+
+    func seek(to milliseconds: Int) async {
+        guard let snapshot = status, snapshot.hasTrack, snapshot.durationMs > 0,
+              snapshot.capabilities?.contains("seek") == true else { return }
+        await performCommand(["command": "seek", "trackRevision": snapshot.trackRevision,
+                              "positionMs": max(0, min(snapshot.durationMs, milliseconds))])
+    }
+
+    func selectQueueItem(_ item: YinLangQueueItem) async {
+        guard let queue, queue.items.contains(where: { $0.id == item.id }) else { return }
+        await performCommand(["command": "selectQueue", "entryID": item.id, "queueRevision": queue.queueRevision])
+    }
+
+    func playFavorite(_ item: YinLangLibraryItem) async {
+        guard let favorites, favorites.items.contains(where: { $0.id == item.id }) else { return }
+        await performCommand(["command": "playFavorite", "entryID": item.id, "favoritesRevision": favorites.revision])
+    }
+
+    private func performCommand(_ parameters: [String: Any]) async {
+        guard foreground, isConnected, !isBusy, let pairing, let host = activeHost else { return }
         invalidate()
         let epoch = generation
         isBusy = true
         defer { isBusy = false; startPolling() }
         do {
-            let body = try JSONSerialization.data(withJSONObject: ["command": command,
-                "requestID": UUID().uuidString, "trackRevision": snapshot.trackRevision])
+            var command = parameters
+            command["requestID"] = UUID().uuidString
+            let body = try JSONSerialization.data(withJSONObject: command)
             let response = try await MusicHTTPRequest.perform(pairing, host: host, path: "/v1/command", body: body, limit: 8192, pool: requests)
             guard epoch == generation, foreground else { return }
             try validateHTTP(response.code, success: 204)
             // Refresh once; do not retry a state-changing request on a dropped response.
             let next = try await readStatus(pairing, host: host)
             guard epoch == generation, foreground else { return }
-            status = next
+            acceptStatus(next)
             if next.artworkRevision != artworkRevision { artwork = nil }
             isConnected = true
             connectionMessage = "已连接手机音浪 · 声音由手机播放"
+            lastLibraryUpdate = .distantPast
+            lastLyricsUpdate = .distantPast
         } catch {
             guard epoch == generation else { return }
             isConnected = false
@@ -250,14 +331,15 @@ final class YinLangRemoteClient: ObservableObject {
                 let snapshot = try await readStatus(pairing, host: host)
                 guard generation == epoch, foreground, !Task.isCancelled else { return }
                 activeHost = host
-                status = snapshot
+                acceptStatus(snapshot)
                 isConnected = true
                 connectionMessage = "已连接手机音浪 · 声音由手机播放"
                 if snapshot.artworkRevision != artworkRevision {
                     artwork = nil
-                    if snapshot.artworkRevision.isEmpty { artworkRevision = ""; return }
-                    await loadArtwork(pairing, host: host, revision: snapshot.artworkRevision, epoch: epoch)
+                    if snapshot.artworkRevision.isEmpty { artworkRevision = "" }
+                    else { await loadArtwork(pairing, host: host, revision: snapshot.artworkRevision, epoch: epoch) }
                 }
+                if musicPageVisible { await refreshDetails(pairing, host: host, epoch: epoch) }
                 return
             } catch is CancellationError { return }
             catch {
@@ -276,6 +358,93 @@ final class YinLangRemoteClient: ObservableObject {
             pairingRejected = true
             connectionMessage = safeMessage(credentialFailure)
         } else { connectionMessage = safeMessage(failure) }
+    }
+
+    private func clearDetails() {
+        lyrics = nil
+        queue = nil
+        favorites = nil
+        libraryMessage = ""
+        lyricsMessage = ""
+        lastLibraryUpdate = .distantPast
+        lastLyricsUpdate = .distantPast
+    }
+
+    private func acceptStatus(_ next: YinLangPlaybackStatus) {
+        if status?.trackRevision != next.trackRevision {
+            lyrics = nil
+            lyricsMessage = ""
+            lastLyricsUpdate = .distantPast
+            lastLibraryUpdate = .distantPast
+        }
+        if next.artworkRevision != artworkRevision { artwork = nil }
+        status = next
+    }
+
+    private func refreshDetails(_ pairing: MusicPairing, host: String, epoch: Int) async {
+        guard foreground, generation == epoch, musicPageVisible, !pairingRejected else { return }
+        guard status?.capabilities?.contains("lyrics") == true else {
+            lyricsMessage = "请更新手机音浪以显示歌词。"
+            libraryMessage = "请更新手机音浪以浏览播放列表和我喜欢。"
+            return
+        }
+        if status?.hasTrack == true, Date().timeIntervalSince(lastLyricsUpdate) >= 3,
+           lyrics == nil || lyrics?.loading == true {
+            lastLyricsUpdate = Date()
+            do {
+                let value: YinLangLyrics = try await readDetail(pairing, host: host, path: "/v1/lyrics")
+                guard foreground, generation == epoch, musicPageVisible else { return }
+                if value.trackRevision == status?.trackRevision {
+                    lyrics = value
+                    lyricsMessage = value.lines.isEmpty ? (value.loading ? "正在加载歌词…" : "暂无歌词") : ""
+                }
+            } catch {
+                guard foreground, generation == epoch else { return }
+                lyricsMessage = "歌词暂不可用，可继续播放。"
+                if handleAuthentication(error) { return }
+            }
+        }
+        guard foreground, generation == epoch, musicPageVisible, !Task.isCancelled else { return }
+        if Date().timeIntervalSince(lastLibraryUpdate) >= 5 {
+            lastLibraryUpdate = Date()
+            do {
+                let value: YinLangQueue = try await readDetail(pairing, host: host, path: "/v1/queue")
+                guard foreground, generation == epoch, musicPageVisible else { return }
+                queue = value
+                libraryMessage = ""
+            } catch {
+                guard foreground, generation == epoch else { return }
+                libraryMessage = "播放列表暂不可用，请稍后重试。"
+                if handleAuthentication(error) { return }
+            }
+            guard foreground, generation == epoch, musicPageVisible, !Task.isCancelled else { return }
+            do {
+                let value: YinLangFavorites = try await readDetail(pairing, host: host, path: "/v1/favorites")
+                guard foreground, generation == epoch, musicPageVisible else { return }
+                favorites = value
+            } catch {
+                guard foreground, generation == epoch else { return }
+                libraryMessage = "我喜欢暂不可用，请稍后重试。"
+                _ = handleAuthentication(error)
+            }
+        }
+    }
+
+    private func readDetail<Value: Decodable>(_ pairing: MusicPairing, host: String, path: String) async throws -> Value {
+        let response = try await MusicHTTPRequest.perform(pairing, host: host, path: path, limit: 512 * 1024, pool: requests)
+        try validateHTTP(response.code)
+        return try JSONDecoder().decode(Value.self, from: response.body)
+    }
+
+    @discardableResult
+    private func handleAuthentication(_ error: Error) -> Bool {
+        if let remote = error as? MusicRemoteError, case .unauthorized = remote {
+            isConnected = false
+            pairingRejected = true
+            connectionMessage = safeMessage(error)
+            return true
+        }
+        return false
     }
     private func loadArtwork(_ pairing: MusicPairing, host: String, revision: String, epoch: Int) async {
         do {
@@ -364,7 +533,7 @@ private final class MusicHTTPRequest: @unchecked Sendable {
 
     static func perform(_ pairing: MusicPairing, host: String, path: String, body: Data? = nil, limit: Int, pool: MusicRequestPool) async throws -> Response {
         guard MusicPairing.localHost(host), pairing.port == 7980,
-              ["/v1/status", "/v1/artwork", "/v1/command"].contains(path) else { throw MusicRemoteError.invalidPairing }
+              ["/v1/status", "/v1/artwork", "/v1/command", "/v1/lyrics", "/v1/queue", "/v1/favorites"].contains(path) else { throw MusicRemoteError.invalidPairing }
         let request = MusicHTTPRequest(limit: limit)
         let id = pool.add(request)
         defer { pool.remove(id) }

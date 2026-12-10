@@ -1,0 +1,524 @@
+--- a/app/src/main/java/app/soundshelf/YinLangRemoteServer.java
++++ b/app/src/main/java/app/soundshelf/YinLangRemoteServer.java
+@@ -15,8 +15,10 @@
+ import java.nio.charset.StandardCharsets;
+ import java.security.MessageDigest;
+ import java.security.SecureRandom;
++import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.LinkedHashMap;
++import java.util.List;
+ import java.util.Locale;
+ import java.util.Map;
+ import java.util.Set;
+@@ -29,16 +31,20 @@
+ import java.util.concurrent.ScheduledFuture;
+ import java.util.concurrent.ThreadPoolExecutor;
+ import java.util.concurrent.TimeUnit;
++import org.json.JSONArray;
+ import org.json.JSONObject;
+ 
+ /** Explicitly paired LAN remote for this application's player. No audio or file serving. */
+ final class YinLangRemoteServer {
+     static final int PORT = 7980;
+     private static final int HEADER_LIMIT = 8192, BODY_LIMIT = 2048, ART_LIMIT = 2 * 1024 * 1024;
++    private static final int JSON_LIMIT = 512 * 1024, BROWSE_LIMIT = 200, LYRIC_LIMIT = 1000;
+     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+     private static YinLangRemoteServer instance;
+     private static volatile String state = "未开启";
+     private final String token, deviceID;
++    private final String instanceID = UUID.randomUUID().toString();
++    private final MediaSources sources;
+     private final ServerSocket listener;
+     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
+     private final ScheduledExecutorService timeouts = Executors.newSingleThreadScheduledExecutor(runnable -> {
+@@ -55,12 +61,20 @@
+     // Accessed only on Android's main thread. Receipts prevent replay after a lost HTTP response.
+     private final LinkedHashMap<String, Receipt> receipts = new LinkedHashMap<>();
+     private volatile boolean closed;
++    private String savedFavorites, savedFavoriteAccount;
++    private FavoritesSnapshot favoriteCache;
+ 
+     private record Receipt(String fingerprint, int status) {}
++    private record RemoteCommand(String action, String requestID, String revision, String entryID, int positionMs) {
++        String fingerprint() { return action + ":" + MediaCache.digest(revision.length() + ":" + revision + entryID.length() + ":" + entryID + ":" + positionMs); }
++    }
++    private record Favorite(String id, MediaEntry entry) {}
++    private record FavoritesSnapshot(String revision, List<Favorite> items, boolean truncated) {}
+     private record Reply(int status, String type, byte[] body) {
+         static Reply empty(int status) { return new Reply(status, "application/json", new byte[0]); }
+         static Reply json(JSONObject value) {
+-            return new Reply(200, "application/json; charset=utf-8", value.toString().getBytes(StandardCharsets.UTF_8));
++            byte[] data = value.toString().getBytes(StandardCharsets.UTF_8);
++            return data.length > JSON_LIMIT ? empty(503) : new Reply(200, "application/json; charset=utf-8", data);
+         }
+     }
+ 
+@@ -102,7 +116,7 @@
+         ensureIdentity(context);
+         try {
+             SharedPreferences prefs = preferences(context);
+-            instance = new YinLangRemoteServer(prefs.getString("token", ""), prefs.getString("device", ""));
++            instance = new YinLangRemoteServer(context.getApplicationContext(), prefs.getString("token", ""), prefs.getString("device", ""));
+             state = "已开启，等待已配对的 iPad";
+         } catch (IOException error) { state = "端口 7980 暂不可用，请关闭后重试"; }
+     }
+@@ -125,9 +139,10 @@
+         return n[3] != 255 && (n[0] == 10 || n[0] == 172 && n[1] >= 16 && n[1] <= 31
+             || n[0] == 192 && n[1] == 168 || n[0] == 169 && n[1] == 254);
+     }
+-    private YinLangRemoteServer(String token, String deviceID) throws IOException {
++    private YinLangRemoteServer(Context context, String token, String deviceID) throws IOException {
+         this.token = token;
+         this.deviceID = deviceID;
++        sources = new MediaSources(context);
+         listener = new ServerSocket();
+         try {
+             listener.setReuseAddress(true);
+@@ -182,7 +197,7 @@
+             }, 6, TimeUnit.SECONDS);
+             Reply reply;
+             try { reply = request(socket.getInputStream()); }
+-            catch (IllegalArgumentException error) { reply = Reply.empty(400); }
++            catch (IllegalArgumentException | org.json.JSONException error) { reply = Reply.empty(400); }
+             catch (Exception error) { reply = Reply.empty(503); }
+             String header = "HTTP/1.1 " + reply.status + " " + reason(reply.status)
+                 + "\r\nContent-Type: " + reply.type + "\r\nContent-Length: " + reply.body.length
+@@ -229,6 +244,9 @@
+         if (length < 0 || length > BODY_LIMIT) return Reply.empty(413);
+         if (first[0].equals("GET") && length == 0) {
+             if (first[1].equals("/v1/status")) return onMain(this::status);
++            if (first[1].equals("/v1/lyrics")) return onMain(this::lyrics);
++            if (first[1].equals("/v1/queue")) return onMain(this::queue);
++            if (first[1].equals("/v1/favorites")) return onMain(this::favorites);
+             if (first[1].equals("/v1/artwork")) return onMain(() -> {
+                 PlaybackService player = PlaybackService.active;
+                 if (player == null || !player.hasTrack()) return Reply.empty(404);
+@@ -237,7 +255,7 @@
+                     : new Reply(200, "image/jpeg", image);
+             });
+         } else if (first[0].equals("POST") && first[1].equals("/v1/command")) {
+-            if (!headers.getOrDefault("content-type", "").toLowerCase(Locale.ROOT).startsWith("application/json"))
++            if (!headers.getOrDefault("content-type", "").split(";", 2)[0].strip().equalsIgnoreCase("application/json"))
+                 return Reply.empty(415);
+             byte[] body = new byte[length];
+             int count = 0;
+@@ -247,11 +265,8 @@
+                 if (read < 0) return Reply.empty(400);
+                 count += read;
+             }
+-            JSONObject command = new JSONObject(new String(body, StandardCharsets.UTF_8));
+-            String action = command.optString("command"), id = command.optString("requestID"), revision = command.optString("trackRevision");
+-            if (!Set.of("play", "pause", "previous", "next").contains(action) || revision.length() > 128) return Reply.empty(400);
+-            try { UUID.fromString(id); } catch (IllegalArgumentException error) { return Reply.empty(400); }
+-            return onMain(() -> command(action, id, revision));
++            RemoteCommand command = parseCommand(new JSONObject(new String(body, StandardCharsets.UTF_8)));
++            return onMain(() -> command(command));
+         }
+         return Reply.empty(404);
+     }
+@@ -266,6 +281,7 @@
+         boolean track = p != null && p.hasTrack();
+         MediaEntry entry = track ? p.entries().get(p.index()) : null;
+         return Reply.json(new JSONObject().put("protocol", "yinlang-remote").put("version", 1)
++            .put("capabilities", new JSONArray(List.of("lyrics", "queue", "favorites", "seek")))
+             .put("deviceID", deviceID).put("hasTrack", track)
+             .put("trackRevision", track ? p.remoteTrackRevision() : "")
+             .put("title", track ? shortText(p.title.isEmpty() ? entry.title() : p.title) : "")
+@@ -277,32 +293,196 @@
+             .put("artworkRevision", track ? p.remoteArtworkRevision() : "")
+             .put("canPrevious", track).put("canNext", track));
+     }
++
++    private Reply lyrics() throws Exception {
++        PlaybackService p = PlaybackService.active;
++        boolean track = p != null && p.hasTrack();
++        PlaybackService.RemoteLyricFrame frame = track ? p.remoteLyrics() : null;
++        var lines = new JSONArray();
++        var response = new JSONObject().put("trackRevision", track ? p.remoteTrackRevision() : "")
++            .put("loading", frame != null && frame.loading()).put("lines", lines).put("truncated", false);
++        int bytes = jsonBytes(response);
++        boolean truncated = false;
++        List<Lyrics.Line> available = frame == null ? List.of() : frame.lines();
++        for (int i = 0; i < available.size(); i++) {
++            if (i >= LYRIC_LIMIT) { truncated = true; break; }
++            Lyrics.Line line = available.get(i);
++            String text = limitedText(line.text(), 8192), translation = limitedText(line.translation(), 8192);
++            truncated |= !text.equals(line.text()) || !translation.equals(line.translation());
++            var row = new JSONObject().put("id", i).put("timeMs", line.time())
++                .put("text", text).put("translation", translation);
++            int extra = jsonBytes(row) + (lines.length() == 0 ? 0 : 1);
++            if (bytes + extra > JSON_LIMIT) { truncated = true; break; }
++            lines.put(row);
++            bytes += extra;
++        }
++        return Reply.json(response.put("truncated", truncated));
++    }
++
++    private Reply queue() throws Exception {
++        PlaybackService p = PlaybackService.active;
++        var items = new JSONArray();
++        int count = p == null ? 0 : p.entries().size();
++        var response = new JSONObject().put("queueRevision", p == null ? "" : p.remoteQueueRevision())
++            .put("items", items).put("truncated", count > BROWSE_LIMIT);
++        int bytes = jsonBytes(response);
++        // Keep the current track visible even when the phone has a large queue.
++        int start = count <= BROWSE_LIMIT ? 0 : Math.max(0, Math.min(p.index() - BROWSE_LIMIT / 2, count - BROWSE_LIMIT));
++        for (int i = start; i < count && i < start + BROWSE_LIMIT; i++) {
++            MediaEntry entry = p.entries().get(i);
++            var row = new JSONObject().put("id", p.remoteQueueEntryID(i)).put("index", i)
++                .put("title", limitedText(entry.title(), 192)).put("artist", limitedText(entry.subtitle(), 192))
++                .put("isCurrent", i == p.index());
++            if (entry.title().length() > 192 || entry.subtitle().length() > 192) response.put("truncated", true);
++            int extra = jsonBytes(row) + (items.length() == 0 ? 0 : 1);
++            if (bytes + extra > JSON_LIMIT) { response.put("truncated", true); break; }
++            items.put(row);
++            bytes += extra;
++        }
++        return Reply.json(response);
++    }
++
++    private FavoritesSnapshot favoriteSnapshot() throws Exception {
++        String stored = sources.settings.getString("liked-tracks", "[]"), account = sources.navCacheKey();
++        if (favoriteCache != null && stored.equals(savedFavorites) && account.equals(savedFavoriteAccount)) return favoriteCache;
++        String revision = instanceID + ":" + MediaCache.digest(account.length() + ":" + account + stored);
++        JSONArray rows;
++        try { rows = new JSONArray(stored); } catch (Exception invalid) { rows = new JSONArray(); }
++        var items = new ArrayList<Favorite>();
++        boolean truncated = false;
++        for (int i = 0; i < rows.length(); i++) {
++            JSONObject row = rows.optJSONObject(i);
++            if (row == null) continue;
++            JSONObject raw = row.optJSONObject("raw");
++            if (raw == null) continue;
++            var entry = new MediaEntry(row.optString("id"), row.optString("title"), row.optString("subtitle"),
++                row.optString("cover"), row.optString("source"), raw);
++            // Match MainActivity.likedEntries exactly, including account-scoped library favorites.
++            String key = entry.source() + "\n" + entry.id()
++                + (entry.source().equals("library") ? "\n" + MediaCache.digest(account) : "");
++            if (!key.equals(row.optString("key"))) continue;
++            if (items.size() >= BROWSE_LIMIT) { truncated = true; break; }
++            items.add(new Favorite(revision + ":" + i, entry));
++        }
++        savedFavorites = stored;
++        savedFavoriteAccount = account;
++        favoriteCache = new FavoritesSnapshot(revision, List.copyOf(items), truncated);
++        return favoriteCache;
++    }
++
++    private Reply favorites() throws Exception {
++        FavoritesSnapshot snapshot = favoriteSnapshot();
++        var items = new JSONArray();
++        var response = new JSONObject().put("revision", snapshot.revision()).put("items", items)
++            .put("truncated", snapshot.truncated());
++        int bytes = jsonBytes(response);
++        for (Favorite favorite : snapshot.items()) {
++            var row = new JSONObject().put("id", favorite.id()).put("title", limitedText(favorite.entry().title(), 192))
++                .put("artist", limitedText(favorite.entry().subtitle(), 192));
++            if (favorite.entry().title().length() > 192 || favorite.entry().subtitle().length() > 192)
++                response.put("truncated", true);
++            int extra = jsonBytes(row) + (items.length() == 0 ? 0 : 1);
++            if (bytes + extra > JSON_LIMIT) { response.put("truncated", true); break; }
++            items.put(row);
++            bytes += extra;
++        }
++        return Reply.json(response);
++    }
++
++    private static int jsonBytes(JSONObject value) { return value.toString().getBytes(StandardCharsets.UTF_8).length; }
+     private static String album(MediaEntry entry) {
+         Object value = entry.raw().opt("albumName");
+         if (value == null) value = entry.raw().opt("album");
+         if (value instanceof JSONObject json) value = json.optString("name");
+         return value instanceof String text ? shortText(text) : "";
+     }
+-    private static String shortText(String text) { return text == null ? "" : text.substring(0, Math.min(1024, text.length())); }
+-    private Reply command(String action, String id, String revision) {
+-        String fingerprint = action + ":" + revision;
+-        Receipt previous = receipts.get(id);
++    private static String shortText(String text) { return limitedText(text, 1024); }
++    private static String limitedText(String text, int limit) {
++        if (text == null) return "";
++        int end = Math.min(limit, text.length());
++        if (end < text.length() && end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) end--;
++        return text.substring(0, end);
++    }
++    private static String requiredString(JSONObject json, String name, int limit) {
++        Object value = json.opt(name);
++        if (!(value instanceof String text) || text.length() > limit) throw new IllegalArgumentException("Invalid " + name);
++        return text;
++    }
++    private static RemoteCommand parseCommand(JSONObject json) {
++        String action = requiredString(json, "command", 32), id = requiredString(json, "requestID", 36);
++        String canonicalID = UUID.fromString(id).toString();
++        if (!canonicalID.equalsIgnoreCase(id)) throw new IllegalArgumentException("Invalid requestID");
++        String revision, entryID = "";
++        int position = -1;
++        switch (action) {
++            case "play", "pause", "previous", "next" -> revision = requiredString(json, "trackRevision", 128);
++            case "seek" -> {
++                revision = requiredString(json, "trackRevision", 128);
++                Object value = json.opt("positionMs");
++                if (!(value instanceof Integer || value instanceof Long)
++                        || ((Number) value).longValue() < 0 || ((Number) value).longValue() > Integer.MAX_VALUE)
++                    throw new IllegalArgumentException("Invalid positionMs");
++                position = ((Number) value).intValue();
++            }
++            case "selectQueue" -> {
++                revision = requiredString(json, "queueRevision", 128);
++                entryID = requiredString(json, "entryID", 160);
++            }
++            case "playFavorite" -> {
++                revision = requiredString(json, "favoritesRevision", 128);
++                entryID = requiredString(json, "entryID", 160);
++            }
++            default -> throw new IllegalArgumentException("Unsupported command");
++        }
++        return new RemoteCommand(action, canonicalID, revision, entryID, position);
++    }
++    private Reply command(RemoteCommand command) throws Exception {
++        String fingerprint = command.fingerprint();
++        Receipt previous = receipts.get(command.requestID());
+         if (previous != null) return Reply.empty(previous.fingerprint.equals(fingerprint) ? previous.status : 409);
+         PlaybackService p = PlaybackService.active;
+-        if (p == null || !p.hasTrack()) return Reply.empty(503);
+-        if (!p.remoteTrackRevision().equals(revision)) return Reply.empty(409);
++        if (p == null || !command.action().equals("playFavorite") && !p.hasTrack()) return Reply.empty(503);
++        int selected = -1;
++        List<MediaEntry> favorites = List.of();
++        switch (command.action()) {
++            case "selectQueue" -> {
++                if (!p.remoteQueueRevision().equals(command.revision())) return Reply.empty(409);
++                for (int i = 0; i < p.entries().size(); i++) {
++                    if (p.remoteQueueEntryID(i).equals(command.entryID())) { selected = i; break; }
++                }
++                if (selected < 0) return Reply.empty(409);
++            }
++            case "playFavorite" -> {
++                FavoritesSnapshot snapshot = favoriteSnapshot();
++                if (!snapshot.revision().equals(command.revision())) return Reply.empty(409);
++                var entries = new ArrayList<MediaEntry>();
++                for (Favorite favorite : snapshot.items()) {
++                    if (favorite.id().equals(command.entryID())) selected = entries.size();
++                    entries.add(favorite.entry());
++                }
++                if (selected < 0) return Reply.empty(409);
++                favorites = List.copyOf(entries);
++            }
++            default -> {
++                if (!p.remoteTrackRevision().equals(command.revision())) return Reply.empty(409);
++                if (command.action().equals("seek") && !p.remoteCanSeek()) return Reply.empty(503);
++            }
++        }
+         // Claim once before dispatch. A lost response must never make a skip run twice.
+-        receipts.put(id, new Receipt(fingerprint, 204));
++        receipts.put(command.requestID(), new Receipt(fingerprint, 204));
+         if (receipts.size() > 64) receipts.remove(receipts.keySet().iterator().next());
+         try {
+-            switch (action) {
++            switch (command.action()) {
+                 case "play" -> p.resume();
+                 case "pause" -> p.pause();
+                 case "previous" -> p.skip(-1);
+                 case "next" -> p.skip(1);
++                case "seek" -> p.seek(Math.min(command.positionMs(), p.duration()));
++                case "selectQueue" -> p.select(selected);
++                case "playFavorite" -> p.remotePlayFavorites(favorites, selected);
+             }
+         } catch (RuntimeException error) {
+-            receipts.put(id, new Receipt(fingerprint, 503));
++            receipts.put(command.requestID(), new Receipt(fingerprint, 503));
+             return Reply.empty(503);
+         }
+         return Reply.empty(204);
+--- a/app/src/main/java/app/soundshelf/PlaybackService.java
++++ b/app/src/main/java/app/soundshelf/PlaybackService.java
+@@ -165,6 +165,9 @@
+     private ScriptRuntime miniLyricRuntime;
+     private LibraryLyrics miniLibraryLyrics;
+     private final java.util.concurrent.ExecutorService miniLyricIo = java.util.concurrent.Executors.newSingleThreadExecutor();
++    private long remoteLyricsUntil, miniLyricLoadingUntil;
++    private boolean miniLyricLoading;
++    private final Runnable remoteLyricsExpiry = this::expireRemoteLyrics;
+     private Queue queue;
+     private String queueAccount = "";
+     private int recordedRadarSelection = -1;
+@@ -2115,6 +2118,20 @@
+ 
+     // Access only on the main thread, like the existing playback state getters.
+     String remoteTrackRevision() { return remoteInstanceID + ":" + selection; }
++    String remoteQueueRevision() { return remoteInstanceID + ":" + queueVersion; }
++    String remoteQueueEntryID(int index) { return remoteQueueRevision() + ":" + index; }
++    boolean remoteCanSeek() { return (ready || pausedWithoutOutput()) && duration() > 0; }
++    void remotePlayFavorites(List<MediaEntry> entries, int index) {
++        if (active != this || sources == null || index < 0 || index >= entries.size())
++            throw new IllegalStateException("播放器不可用");
++        releaseHandoffTrack();
++        save();
++        queue = new Queue(List.copyOf(entries), index, false);
++        queueAccount = sources.navCacheKey();
++        playNext.clear();
++        queueVersion++;
++        select(index, true, true, 0, 1f);
++    }
+     byte[] remoteArtworkJPEG() { return artworkJpeg.clone(); }
+     String remoteArtworkRevision() {
+         // artworkJpeg is replaced, never mutated. Cache by identity to avoid hashing
+@@ -2180,6 +2197,38 @@
+ 
+     record DesktopLyricFrame(Lyrics.Line line, String following, int nextTime, int position) {}
+ 
++    record RemoteLyricFrame(List<Lyrics.Line> lines, boolean loading) {}
++
++    RemoteLyricFrame remoteLyrics() {
++        // A paired companion may request lyrics independently of the phone's lyric settings.
++        // Stop its work when polling ends, without changing those settings.
++        remoteLyricsUntil = android.os.SystemClock.elapsedRealtime() + 30_000;
++        handler.removeCallbacks(remoteLyricsExpiry);
++        handler.postDelayed(remoteLyricsExpiry, 30_000);
++        ensureMiniLyrics();
++        if (book || !hasTrack()) return new RemoteLyricFrame(List.of(), false);
++        return new RemoteLyricFrame(List.copyOf(miniLyricLines),
++            miniLyricLoading && android.os.SystemClock.elapsedRealtime() < miniLyricLoadingUntil);
++    }
++
++    private boolean remoteLyricsActive() {
++        return android.os.SystemClock.elapsedRealtime() < remoteLyricsUntil;
++    }
++
++    private void expireRemoteLyrics() {
++        long remaining = remoteLyricsUntil - android.os.SystemClock.elapsedRealtime();
++        if (remaining > 0) { handler.postDelayed(remoteLyricsExpiry, remaining); return; }
++        if (sources == null || desktopLyricsEnabled()
++                || !"off".equals(sources.settings.getString("mini-lyrics", "off"))) return;
++        miniLyricRequest++;
++        miniLyricKey = "";
++        miniLyricLines = List.of();
++        miniLyricLoading = false;
++        if (miniLyricTask != null) { miniLyricTask.cancel(true); miniLyricTask = null; }
++        if (miniLyricRuntime != null) { miniLyricRuntime.cancel(); miniLyricRuntime = null; }
++        if (miniLibraryLyrics != null) { miniLibraryLyrics.cancel(); miniLibraryLyrics = null; }
++    }
++
+     DesktopLyricFrame desktopLyricFrame() {
+         ensureMiniLyrics();
+         int position = lyricPosition();
+@@ -2219,8 +2268,9 @@
+     }
+ 
+     private void ensureMiniLyrics() {
+-        if (book || queue == null || index() < 0 || sources == null || active != this
+-            || !desktopLyricsEnabled() && "off".equals(sources.settings.getString("mini-lyrics", "off"))) return;
++        if (book || !hasTrack() || sources == null || active != this
++            || !remoteLyricsActive() && !desktopLyricsEnabled()
++                && "off".equals(sources.settings.getString("mini-lyrics", "off"))) return;
+         MediaEntry entry = entries().get(index());
+         boolean library = "library".equals(entry.source());
+         String cacheKey = "lyrics:" + entry.source() + ":" + entry.id();
+@@ -2230,21 +2280,31 @@
+         if (requestKey.equals(miniLyricKey)) return;
+         miniLyricKey = requestKey;
+         miniLyricLines = List.of();
++        miniLyricLoading = true;
++        miniLyricLoadingUntil = android.os.SystemClock.elapsedRealtime() + 50_000;
+         int request = ++miniLyricRequest;
+         if (miniLyricTask != null) miniLyricTask.cancel(true);
+         if (miniLyricRuntime != null) { miniLyricRuntime.cancel(); miniLyricRuntime = null; }
+         if (miniLibraryLyrics != null) { miniLibraryLyrics.cancel(); miniLibraryLyrics = null; }
+         if ("offline".equals(entry.source())) {
+             miniLyricTask = miniLyricIo.submit(() -> {
+-                var lyrics = Lyrics.parse(new OfflineDownloads(this).lyrics(entry));
+-                handler.post(() -> { if (request == miniLyricRequest && active == this) miniLyricLines = lyrics; });
++                List<Lyrics.Line> loaded;
++                try { loaded = Lyrics.parse(new OfflineDownloads(this).lyrics(entry)); }
++                catch (RuntimeException error) { loaded = List.of(); }
++                var lyrics = loaded;
++                handler.post(() -> {
++                    if (request != miniLyricRequest || active != this) return;
++                    miniLyricLines = lyrics;
++                    miniLyricLoading = false;
++                });
+             });
+             return;
+         }
+         if (library) {
+             miniLibraryLyrics = sources.libraryLyrics(entry, timed, miniLyricIo, (value, error) -> {
+-                if (request == miniLyricRequest && active == this && value instanceof org.json.JSONObject json)
+-                    miniLyricLines = Lyrics.parse(json);
++                if (request != miniLyricRequest || active != this) return;
++                if (value instanceof org.json.JSONObject json) miniLyricLines = Lyrics.parse(json);
++                miniLyricLoading = false;
+             });
+             return;
+         }
+@@ -2252,7 +2312,7 @@
+         long cacheRevision = cache.revision();
+         var embedded = MediaSources.embeddedLyrics(entry);
+         useMiniLyrics(Lyrics.parse(embedded));
+-        if (miniLyricsComplete(timed)) return;
++        if (miniLyricsComplete(timed)) { miniLyricLoading = false; return; }
+         // Cache and network work run in the executor; plugin WebViews are created on the main thread.
+         miniLyricTask = miniLyricIo.submit(() -> {
+             String track = entry.source() + ":" + entry.id();
+@@ -2266,19 +2326,22 @@
+                 if (request != miniLyricRequest || active != this) return;
+                 for (var lines : stored) {
+                     if (!Lyrics.hasTimedText(miniLyricLines) || Lyrics.hasWords(lines)) useMiniLyrics(lines);
+-                    if (miniLyricsComplete(timed)) return;
++                    if (miniLyricsComplete(timed)) { miniLyricLoading = false; return; }
+                 }
+                 miniLyricRuntime = sources.fetchLyrics(entry, 21_000, (value, error) -> {
+                     if (request != miniLyricRequest || active != this) return;
+                     if (value instanceof org.json.JSONObject json) receiveMiniLyrics(request, json, cache, cacheKey, cacheRevision);
++                    if (miniLyricsComplete(timed)) miniLyricLoading = false;
+                     // Unsupported platforms can respond synchronously. Start the fallback
+                     // after fetchLyrics has returned so its cancellation handle is preserved.
+                     if (!miniLyricsComplete(timed)) handler.post(() -> {
+                         if (request != miniLyricRequest || active != this || miniLyricsComplete(timed)) return;
+                         miniLyricRuntime = sources.fetchMatchedLyrics(entry, timed, (match, failure) -> {
++                            if (request != miniLyricRequest || active != this) return;
+                             if (match instanceof org.json.JSONObject json
+                                     && (!Lyrics.hasTimedText(miniLyricLines) || Lyrics.hasWords(Lyrics.parse(json))))
+                                 receiveMiniLyrics(request, json, cache, cacheKey, cacheRevision);
++                            miniLyricLoading = false;
+                         });
+                     });
+                 });
+@@ -2291,16 +2354,22 @@
+     }
+ 
+     private boolean useMiniLyrics(List<Lyrics.Line> lines) {
+-        if (!Lyrics.hasTimedText(lines) || Lyrics.hasWords(miniLyricLines) && !Lyrics.hasWords(lines)) return false;
++        boolean timed = Lyrics.hasTimedText(lines);
++        if (!timed && (!remoteLyricsActive() || lines.stream().noneMatch(line -> !line.text().isBlank()))
++                || Lyrics.hasTimedText(miniLyricLines) && !timed
++                || Lyrics.hasWords(miniLyricLines) && !Lyrics.hasWords(lines)) return false;
+         miniLyricLines = lines;
+         return true;
+     }
+ 
+     void shareOnlinePlayerLyrics(List<Lyrics.Line> lines) {
+         if (!onlineMusic() || !Lyrics.hasTimedText(lines)
+-                || !desktopLyricsEnabled() && "off".equals(sources.settings.getString("mini-lyrics", "off"))) return;
++                || !remoteLyricsActive() && !desktopLyricsEnabled()
++                    && "off".equals(sources.settings.getString("mini-lyrics", "off"))) return;
+         ensureMiniLyrics();
+         useMiniLyrics(lines);
++        if (miniLyricsComplete(desktopLyricsEnabled() && sources.settings.getBoolean(DesktopLyrics.WORDS, true)))
++            miniLyricLoading = false;
+     }
+ 
+     private void receiveMiniLyrics(int request, org.json.JSONObject json, MediaCache.Bucket cache,
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -8,8 +8,8 @@
+         applicationId 'app.soundshelf'
+         minSdk 28
+         targetSdk 36
+-        versionCode 86
+-        versionName '0.8.39'
++        versionCode 87
++        versionName '0.8.40'
+         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86' }
+         externalNativeBuild {
+             cmake { arguments '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON' }

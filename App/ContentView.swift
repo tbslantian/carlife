@@ -4,32 +4,57 @@ import UIKit
 
 @MainActor
 struct ContentView: View {
+    private enum Page { case home, navigation, music, player, settings }
     @ObservedObject var model: ReceiverModel
     @StateObject private var yinLang = YinLangRemoteClient()
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var isPhoneIPFocused: Bool
     @State private var showControls = false
     @State private var showManualConnection = false
-    @State private var showYinLang = false
+    @State private var page: Page = .home
     @State private var controlsDismissTask: Task<Void, Never>?
 
     private var isStreaming: Bool { model.snapshot.phase == .streaming }
-    private var isPresentingSheet: Bool { model.showDiagnostics || model.exportURL != nil || showYinLang }
-    private var isImmersive: Bool { isStreaming && !isPresentingSheet }
+    private var isPresentingSheet: Bool { model.showDiagnostics || model.exportURL != nil || model.exportError != nil }
+    private var isImmersive: Bool { page != .settings && !isPresentingSheet }
 
     var body: some View {
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
             ProjectionSurface(surface: model.projectionView)
                 .ignoresSafeArea()
-            if !isStreaming {
-                setupPanel
+                .opacity(page == .navigation && isStreaming ? 1 : 0)
+                .allowsHitTesting(page == .navigation && isStreaming && !isPresentingSheet)
+            switch page {
+            case .home:
+                CarDashboardView(model: model, music: yinLang,
+                    onNavigation: { navigate(.navigation) }, onMusic: { navigate(.music) },
+                    onPlayer: { navigate(.player) }, onSettings: { navigate(.settings) })
+            case .music:
+                YinLangMusicScreen(client: yinLang, onClose: { navigate(.home) }, onPlayer: { navigate(.player) })
+            case .player:
+                YinLangPlayerScreen(client: yinLang, onClose: { navigate(.home) }, onMusic: { navigate(.music) })
+            case .settings:
+                VStack(spacing: 0) {
+                    HStack {
+                        Button { navigate(.home) } label: { Label("车机首页", systemImage: "chevron.left") }
+                        Spacer()
+                        Text("连接与设置").font(.headline)
+                        Spacer()
+                        Button("音浪播放器") { navigate(.player) }
+                    }
+                    .padding(.horizontal, 28).padding(.vertical, 12)
+                    setupPanel
+                }
+                .background(Color(white: 0.055))
+            case .navigation:
+                if !isStreaming { navigationWaiting }
             }
         }
         // Keep a single persistent projection surface. Only the floating button
         // and its panel receive local taps; the rest stays available to UITouch.
         .overlay(alignment: .topTrailing) {
-            if isStreaming {
+            if page == .navigation {
                 projectionControls.padding(.top, 12).padding(.trailing, 20)
             }
         }
@@ -40,25 +65,30 @@ struct ContentView: View {
             model.startForegroundAutomation()
             yinLang.setForeground(scenePhase == .active)
             syncYinLangHost()
+            syncPageState()
         }
         .onChange(of: model.snapshot.phase) { _ in
             updateProjectionAppearance()
             syncYinLangHost()
+            syncPageState()
         }
         .onChange(of: model.snapshot.host) { _ in syncYinLangHost() }
-        .onChange(of: model.showDiagnostics) { _ in scheduleControlsDismissal() }
-        .onChange(of: model.exportURL) { _ in scheduleControlsDismissal() }
+        .onChange(of: model.showDiagnostics) { _ in scheduleControlsDismissal(); syncPageState() }
+        .onChange(of: model.exportURL) { _ in scheduleControlsDismissal(); syncPageState() }
+        .onChange(of: model.exportError) { _ in syncPageState() }
         .onChange(of: model.displayMode) { _ in scheduleControlsDismissal() }
-        .onChange(of: showYinLang) { _ in scheduleControlsDismissal() }
+        .onChange(of: page) { _ in syncPageState() }
         .onChange(of: scenePhase) { phase in
             scheduleControlsDismissal()
             yinLang.setForeground(phase == .active)
+            syncPageState()
         }
         .onDisappear {
             cancelControlsDismissal()
             yinLang.setForeground(false)
+            model.projectionView.remoteInputEnabled = false
+            model.setNativeInterfaceVisible(false)
         }
-        .sheet(isPresented: $showYinLang) { yinLangPanel }
         .sheet(isPresented: $model.showDiagnostics) { diagnosticsPanel }
         .sheet(isPresented: Binding(get: { model.exportURL != nil }, set: { if !$0 { model.exportURL = nil } })) {
             if let url = model.exportURL { ShareSheet(items: [url]) }
@@ -90,8 +120,8 @@ struct ContentView: View {
                 ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 8) {
-                        Circle().fill(.green).frame(width: 7, height: 7)
-                        Text("已连接 CarLife").font(.headline)
+                        Circle().fill(isStreaming ? Color.green : Color.orange).frame(width: 7, height: 7)
+                        Text(isStreaming ? "已连接 CarLife" : "等待 CarLife").font(.headline)
                     }
                     Text("\(model.snapshot.width) × \(model.snapshot.height) · \(model.displayMode.title)")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -121,13 +151,16 @@ struct ContentView: View {
                         }
                     }
                     Button {
-                        cancelControlsDismissal()
-                        showYinLang = true
+                        navigate(.player)
                     } label: {
                         Label("音浪", systemImage: "music.note")
                             .frame(maxWidth: .infinity, minHeight: 28)
                     }
                     .accessibilityIdentifier("openYinLang")
+                    Button { navigate(.home) } label: {
+                        Label("车机首页", systemImage: "square.grid.2x2.fill")
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                    }
                     Button {
                         cancelControlsDismissal()
                         model.showDiagnostics = true
@@ -165,6 +198,35 @@ struct ContentView: View {
         if isStreaming { dismissKeyboard() }
     }
 
+    private func navigate(_ destination: Page) {
+        dismissKeyboard()
+        hideControls()
+        page = destination
+        syncPageState()
+    }
+
+    private func syncPageState() {
+        model.projectionView.remoteInputEnabled = page == .navigation && isStreaming && !isPresentingSheet && scenePhase == .active
+        yinLang.setMusicPageVisible(page == .music || page == .player)
+        model.setNativeInterfaceVisible(page != .settings && scenePhase == .active)
+    }
+
+    private var navigationWaiting: some View {
+        VStack(spacing: 22) {
+            Image(systemName: "car.side.fill").font(.system(size: 54)).foregroundStyle(.cyan)
+            Text("等待手机车联").font(.largeTitle.bold())
+            Text(model.snapshot.message).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text("请打开手机三星车联的无线连接，服务就绪后自动显示导航画面。")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+            HStack(spacing: 16) {
+                Button("回到车机首页") { navigate(.home) }.buttonStyle(.bordered)
+                Button("连接设置") { navigate(.settings) }.buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(white: 0.055))
+    }
+
     private func syncYinLangHost() {
         guard isStreaming else { return }
         yinLang.useCarLifeHost(model.snapshot.host)
@@ -195,7 +257,7 @@ struct ContentView: View {
 
     private func scheduleControlsDismissal() {
         cancelControlsDismissal()
-        guard isStreaming, showControls, !isPresentingSheet, scenePhase == .active,
+        guard page == .navigation, isStreaming, showControls, !isPresentingSheet, scenePhase == .active,
               !UIAccessibility.isVoiceOverRunning else { return }
         controlsDismissTask = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: 5_000_000_000) }
@@ -314,7 +376,7 @@ struct ContentView: View {
                     Spacer()
                     Button("诊断日志") { model.showDiagnostics = true }
                 }
-                YinLangRemoteCard(client: yinLang)
+                YinLangRemoteCard(client: yinLang, showsPlayback: false)
                 DebugConnectionPanel(model: model)
                 Text("默认完整等比例显示，点右上角可切换裁剪铺满。自动连接在本应用前台工作；手动断开会暂停，点击“继续自动连接”恢复。三星车联服务需由手机启动，本应用不能从局域网唤醒它。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -323,25 +385,6 @@ struct ContentView: View {
             .padding(28).frame(maxWidth: 740)
             .background(Color(white: 0.10), in: RoundedRectangle(cornerRadius: 24))
             .padding(24).frame(maxWidth: .infinity)
-        }
-    }
-
-    private var yinLangPanel: some View {
-        NavigationStack {
-            ScrollView {
-                YinLangRemoteCard(client: yinLang)
-                    .padding(24)
-                    .frame(maxWidth: 680)
-                    .frame(maxWidth: .infinity)
-            }
-            .navigationTitle("音浪")
-            .statusBar(hidden: false)
-            .persistentSystemOverlays(.automatic)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showYinLang = false }
-                }
-            }
         }
     }
 
