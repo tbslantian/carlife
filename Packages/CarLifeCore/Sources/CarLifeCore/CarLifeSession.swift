@@ -13,6 +13,11 @@ public enum CarLifeHandshakeProfile: Sendable {
     case samsung
 }
 
+public enum CarLifeAudioRoute: Int32, Sendable {
+    case carLifeChannels = 0
+    case phoneBluetooth = 1
+}
+
 /// The vehicle side of the public, unencrypted CarLife 1.0 protocol.
 ///
 /// The transport must call every method on the same serial queue. Start only after
@@ -48,12 +53,15 @@ public final class CarLifeSession: @unchecked Sendable {
     private let now: () -> TimeInterval
     private let identifier: String
     private let requireAuthenticationResult: Bool
+    private let audioRoute: CarLifeAudioRoute
 
     public init(identifier: String = UUID().uuidString,
                 profile: CarLifeHandshakeProfile = .legacyDirect,
+                audioRoute: CarLifeAudioRoute = .carLifeChannels,
                 now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.identifier = identifier
         self.requireAuthenticationResult = profile == .samsung
+        self.audioRoute = audioRoute
         self.now = now
     }
 
@@ -326,11 +334,12 @@ public final class CarLifeSession: @unchecked Sendable {
     }
 
     private func sendFeatureConfiguration() {
-        // No fabricated vehicle certificates or Bluetooth identities. Audio is
-        // drained, not rendered: phone/vehicle audio routing is device-dependent.
+        // Request the phone's audio transport independently of the iPad's own
+        // Bluetooth capabilities. Audio received here is drained, not rendered.
         let values: [(String, Int32)] = [
             ("CONTENT_ENCRYPTION", 0), ("AAC_SUPPORT", 0),
-            ("MULTI_TOUCH", 0), ("CONNECT_TYPE", 5)
+            ("MULTI_TOUCH", 0), ("CONNECT_TYPE", 5),
+            ("AUDIO_TRANSMISSION_MODE", audioRoute.rawValue)
         ]
         var configuration = CLFeatureConfigList()
         configuration.featureConfig = values.map { key, value in
@@ -340,8 +349,16 @@ public final class CarLifeSession: @unchecked Sendable {
             return item
         }
         configuration.cnt = Int32(configuration.featureConfig.count)
+        // The iPad does not expose a Bluetooth audio receiver or a vehicle identity.
         configuration.huBtAudioSupport = false
         send(.huFeatureConfigResponse, message: configuration)
+        guard active else { return }
+        switch audioRoute {
+        case .carLifeChannels:
+            onStatus?("已请求 CarLife 通道音频（AUDIO_TRANSMISSION_MODE=0）；iPad 当前仅接收并丢弃音频。")
+        case .phoneBluetooth:
+            onStatus?("已请求手机蓝牙音频（AUDIO_TRANSMISSION_MODE=1）；实际输出设备由手机系统决定。")
+        }
     }
 
     private func releaseHeldTouch() {

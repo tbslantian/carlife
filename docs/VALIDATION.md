@@ -20,6 +20,13 @@
 - 0.2.3 defaults to a viewport-adaptive request with long edge 1280, and full-image stretch rendering. Aspect-fit and aspect-fill crop remain selectable with matching touch transforms. The first custom-size video setup timeout can retry once at 1280×720; security and network failures do not use this fallback.
 - Only source/project static checks and GitHub archive compilation are performed for this change. Automated tests are not run. Custom-size acceptance, visual quality and real touch alignment need validation on the installed new build.
 
+## 0.2.4 phone Bluetooth audio request
+
+- User reported no sound on the phone's connected Bluetooth device while iPad projection worked. The previous receiver intentionally drained audio and omitted an explicit audio-transmission mode.
+- Official SDK documentation defines AUDIO_TRANSMISSION_MODE=1 as Bluetooth. Static inspection of the exact Samsung CarLife 8.6.6 artifact confirmed FeatureConfigManager processes this value and switches music/navigation code to the phone Bluetooth path.
+- The receiver now requests this mode by default with a pre-connection compatibility toggle. No physical car Bluetooth output is claimed by the receiver status.
+- This version includes the 0.2.3 letterboxing fix. Compilation and static checks do not verify physical Bluetooth playback; music, navigation and call output must be checked after installation.
+
 ## Initial baseline checks executed on Windows
 
 - `python Tools/check_swift_syntax.py`: 21 Swift files parse with no tree-sitter ERROR or missing nodes. This is syntax-only, not Swift compiler validation.

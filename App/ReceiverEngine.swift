@@ -13,6 +13,11 @@ struct ReceiverSnapshot {
     var message = "在三星车联中进入无线连接，然后填写手机 IP"
     var receivedBytes = 0
     var sentBytes = 0
+    var mediaAudioPackets = 0
+    var mediaAudioBytes = 0
+    var ttsAudioPackets = 0
+    var ttsAudioBytes = 0
+    var requestsPhoneBluetooth = false
     var videoPackets = 0
     var decodedFrames = 0
     var video = VideoPipelineStatistics()
@@ -36,6 +41,7 @@ struct ReceiverConfiguration {
     let includeDataChannel: Bool
     let reconnect: Bool
     let fallbackToStandardVideo: Bool
+    let audioRoute: CarLifeAudioRoute
 }
 
 /// One serial queue owns transport, state machine, timers and retry state.
@@ -119,6 +125,7 @@ final class ReceiverEngine {
         snapshot = ReceiverSnapshot(phase: .connecting, message: "先检查手机的 CMD 7240 通道", retry: snapshot.retry)
         snapshot.requestedWidth = Int(config.width)
         snapshot.requestedHeight = Int(config.height)
+        snapshot.requestsPhoneBluetooth = config.audioRoute == .phoneBluetooth
         videoInitializationStarted = false
         snapshot.channels = Dictionary(uniqueKeysWithValues: CarLifeChannel.allCases
             .filter { config.includeDataChannel || $0 != .data }
@@ -171,7 +178,7 @@ final class ReceiverEngine {
             }
         }
 
-        let session = CarLifeSession(profile: .samsung)
+        let session = CarLifeSession(profile: .samsung, audioRoute: config.audioRoute)
         self.session = session
         session.onSend = { [weak self] frame in
             guard let self, self.generation == run else { return }
@@ -231,10 +238,17 @@ final class ReceiverEngine {
             self.snapshot.pendingTouchEvents = pending
         }
         transport.onFrame = { [weak self] frame in
+            guard let self, self.generation == run else { return }
             if frame.channel == .command {
-                self?.log("← CMD 0x\(String(frame.messageID, radix: 16))，\(frame.payload.count) B")
+                self.log("← CMD 0x\(String(frame.messageID, radix: 16))，\(frame.payload.count) B")
+            } else if frame.channel == .media {
+                self.snapshot.mediaAudioPackets += 1
+                self.snapshot.mediaAudioBytes += frame.payload.count
+            } else if frame.channel == .tts {
+                self.snapshot.ttsAudioPackets += 1
+                self.snapshot.ttsAudioBytes += frame.payload.count
             }
-            self?.session?.receive(frame)
+            self.session?.receive(frame)
         }
         transport.onFailure = { [weak self] reason, mayRetry in self?.failed(reason, mayRetry: mayRetry) }
         transport.onReady = { [weak self] in
@@ -287,7 +301,7 @@ final class ReceiverEngine {
             triedStandardVideo = true
             let fallback = ReceiverConfiguration(host: config.host, width: 1280, height: 720,
                 fps: config.fps, includeDataChannel: config.includeDataChannel,
-                reconnect: config.reconnect, fallbackToStandardVideo: false)
+                reconnect: config.reconnect, fallbackToStandardVideo: false, audioRoute: config.audioRoute)
             configuration = fallback
             cleanup()
             onReset?()

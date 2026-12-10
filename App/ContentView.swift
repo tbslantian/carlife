@@ -246,6 +246,13 @@ struct ContentView: View {
                     Toggle("连接 DATA 9440", isOn: $model.includeDataChannel)
                     Toggle("断线重试（最多 3 次）", isOn: $model.autoReconnect)
                 }.font(.subheadline).disabled(model.busy)
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("声音由手机蓝牙播放", isOn: $model.phoneBluetoothAudio)
+                        .disabled(model.busy)
+                    Text("先在三星手机连接汽车蓝牙并启用媒体音频，再连接车联。此选项在下次连接时生效；iPad 只显示画面。关闭后恢复独立音频通道，当前 iPad 仍不播放声音。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 14) {
                     Button {
                         dismissKeyboard()
@@ -278,6 +285,8 @@ struct ContentView: View {
                     .font(.caption.monospacedDigit()).padding(.horizontal)
                 Text("请求 \(model.requestedVideoSize) · 实际 \(model.snapshot.width)×\(model.snapshot.height) · \(model.displayMode.title)")
                     .font(.caption.monospacedDigit()).padding(.horizontal)
+                Text(model.snapshot.requestsPhoneBluetooth ? "音频：手机蓝牙模式（连接时协商，实际出声请在手机/汽车确认）" : "音频：独立通道（iPad 当前静音）")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
                 Text(String(format: "收流 %.1f / 解码 %.1f FPS · 解码 P50 %.1f / P90 %.1f ms",
                             model.snapshot.video.inputFPS, model.snapshot.video.decodedFPS,
                             model.snapshot.video.decodeP50Milliseconds, model.snapshot.video.decodeP90Milliseconds))

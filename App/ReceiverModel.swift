@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 import UIKit
+import CarLifeCore
 
 @MainActor
 final class ReceiverModel: ObservableObject {
@@ -13,6 +14,7 @@ final class ReceiverModel: ObservableObject {
     @Published var includeDataChannel = false { didSet { publishDebugSnapshot() } }
     @Published var autoReconnect = false { didSet { publishDebugSnapshot() } }
     @Published var resolution = "自动适配 iPad" { didSet { publishDebugSnapshot() } }
+    @Published var phoneBluetoothAudio = true { didSet { publishDebugSnapshot() } }
     @Published var displayMode: VideoDisplayMode = .fill {
         didSet {
             projectionView.displayMode = displayMode
@@ -155,7 +157,8 @@ final class ReceiverModel: ObservableObject {
         publishDebugSnapshot()
         engine.connect(ReceiverConfiguration(host: host, width: size.width, height: size.height, fps: 30,
                                              includeDataChannel: includeDataChannel, reconnect: autoReconnect,
-                                             fallbackToStandardVideo: resolution == "自动适配 iPad"))
+                                             fallbackToStandardVideo: resolution == "自动适配 iPad",
+                                             audioRoute: phoneBluetoothAudio ? .phoneBluetooth : .carLifeChannels))
     }
 
     var selectedVideoResolution: ProjectionResolution {
@@ -268,6 +271,11 @@ final class ReceiverModel: ObservableObject {
             "touchStatistics": ["coalescedMoves": snapshot.coalescedTouchMoves,
                 "pendingEvents": snapshot.pendingTouchEvents],
             "droppedDiagnosticEntries": diagnostics.droppedCount,
+            "audioStatistics": ["requestedPhoneBluetooth": snapshot.requestsPhoneBluetooth,
+                "selectedPhoneBluetooth": phoneBluetoothAudio,
+                "mediaPackets": snapshot.mediaAudioPackets, "mediaBytes": snapshot.mediaAudioBytes,
+                "ttsPackets": snapshot.ttsAudioPackets, "ttsBytes": snapshot.ttsAudioBytes,
+                "iPadPlayback": false, "physicalBluetoothOutput": "not_observed_by_receiver"],
             "width": snapshot.width, "height": snapshot.height,
             "logicalWidth": snapshot.logicalWidth, "logicalHeight": snapshot.logicalHeight,
             "retry": snapshot.retry, "isDiscovering": isDiscovering,
