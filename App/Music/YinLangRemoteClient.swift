@@ -245,6 +245,7 @@ final class YinLangRemoteClient: ObservableObject {
         var failure: Error = MusicRemoteError.unavailable
         var credentialFailure: MusicRemoteError?
         for host in hosts {
+            guard generation == epoch, foreground, !Task.isCancelled else { return }
             do {
                 let snapshot = try await readStatus(pairing, host: host)
                 guard generation == epoch, foreground, !Task.isCancelled else { return }

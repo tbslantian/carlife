@@ -3,6 +3,7 @@
 *.py text eol=lf
 *.sh text eol=lf
 *.md text eol=lf
+*.patch text eol=lf
 *.proto text eol=lf
 *.plist text eol=lf
 *.pbxproj text eol=lf
