@@ -14,6 +14,12 @@
 - Source/project/plist checks run locally. GitHub Actions archives with Xcode only; no automated tests run for this change. See the exact build result in the repository's Actions tab.
 - New full-screen behavior, network changes and backlog recovery require another physical iPad check after installation. Earlier 0.2.1 success does not validate the new behavior.
 
+## 0.2.3 letterboxing correction
+
+- User screenshot of 0.2.2 confirms the projected 1280×720 image retains large bars above and below on an approximately 4:3 iPad viewport. Hiding the toolbar alone did not fill the video viewport.
+- 0.2.3 defaults to a viewport-adaptive request with long edge 1280, and full-image stretch rendering. Aspect-fit and aspect-fill crop remain selectable with matching touch transforms. The first custom-size video setup timeout can retry once at 1280×720; security and network failures do not use this fallback.
+- Only source/project static checks and GitHub archive compilation are performed for this change. Automated tests are not run. Custom-size acceptance, visual quality and real touch alignment need validation on the installed new build.
+
 ## Initial baseline checks executed on Windows
 
 - `python Tools/check_swift_syntax.py`: 21 Swift files parse with no tree-sitter ERROR or missing nodes. This is syntax-only, not Swift compiler validation.

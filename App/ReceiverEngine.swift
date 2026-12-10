@@ -22,6 +22,8 @@ struct ReceiverSnapshot {
     var height = 0
     var logicalWidth = 0
     var logicalHeight = 0
+    var requestedWidth = 0
+    var requestedHeight = 0
     var retry = 0
     var channels: [String: String] = [:]
 }
@@ -33,6 +35,7 @@ struct ReceiverConfiguration {
     let fps: Int32
     let includeDataChannel: Bool
     let reconnect: Bool
+    let fallbackToStandardVideo: Bool
 }
 
 /// One serial queue owns transport, state machine, timers and retry state.
@@ -59,12 +62,15 @@ final class ReceiverEngine {
     private var keyframeRequestedAt = Date.distantPast
     private var firstVideoAt: Date?
     private var lastVideoStatisticsLog = 0.0
+    private var videoInitializationStarted = false
+    private var triedStandardVideo = false
 
     func connect(_ configuration: ReceiverConfiguration) {
         queue.async {
             self.wantsConnection = true
             self.configuration = configuration
             self.snapshot.retry = 0
+            self.triedStandardVideo = false
             self.open(configuration)
         }
     }
@@ -111,6 +117,9 @@ final class ReceiverEngine {
         cleanup()
         let run = generation
         snapshot = ReceiverSnapshot(phase: .connecting, message: "先检查手机的 CMD 7240 通道", retry: snapshot.retry)
+        snapshot.requestedWidth = Int(config.width)
+        snapshot.requestedHeight = Int(config.height)
+        videoInitializationStarted = false
         snapshot.channels = Dictionary(uniqueKeysWithValues: CarLifeChannel.allCases
             .filter { config.includeDataChannel || $0 != .data }
             .map { (String($0.port), "pending") })
@@ -167,6 +176,9 @@ final class ReceiverEngine {
         session.onSend = { [weak self] frame in
             guard let self, self.generation == run else { return }
             if frame.channel == .command {
+                if frame.messageID == CarLifeMessageID.huVideoEncoderInit.rawValue {
+                    self.videoInitializationStarted = true
+                }
                 self.log("→ CMD 0x\(String(frame.messageID, radix: 16))，\(frame.payload.count) B")
             }
             if frame.channel == .touch {
@@ -262,6 +274,36 @@ final class ReceiverEngine {
 
     private func failed(_ reason: String, mayRetry: Bool) {
         log(reason)
+        // A custom viewport size is not supported by every phone encoder.
+        // Retry once with the already validated size only after video setup
+        // actually began. Authentication and network failures keep their normal
+        // failure path and must never be disguised as a resolution fallback.
+        let videoSetupFailure = reason.hasPrefix("等待视频初始化回复") ||
+            reason.hasPrefix("等待首个视频数据包超时") || reason == "手机返回了无效的视频尺寸或帧率。"
+        if !mayRetry, videoSetupFailure, videoInitializationStarted, snapshot.videoPackets == 0,
+           !triedStandardVideo, let config = configuration,
+           config.fallbackToStandardVideo,
+           config.width != 1280 || config.height != 720 {
+            triedStandardVideo = true
+            let fallback = ReceiverConfiguration(host: config.host, width: 1280, height: 720,
+                fps: config.fps, includeDataChannel: config.includeDataChannel,
+                reconnect: config.reconnect, fallbackToStandardVideo: false)
+            configuration = fallback
+            cleanup()
+            onReset?()
+            snapshot.phase = .retrying
+            snapshot.message = "适配尺寸未取得视频，将以 1280×720 重试并铺满显示"
+            log(snapshot.message)
+            publish()
+            let run = generation
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.generation == run, self.wantsConnection else { return }
+                self.open(fallback)
+            }
+            retryWork = work
+            queue.asyncAfter(deadline: .now() + 1, execute: work)
+            return
+        }
         cleanup()
         onReset?()
         if mayRetry, wantsConnection, let config = configuration, config.reconnect, snapshot.retry < 3 {

@@ -20,10 +20,33 @@ final class H264VideoView: UIView {
     private var generation: UInt64 = 0
     private var reportedFailure = false
     private(set) var imageSize: CGSize = .zero
+    var displayMode: VideoDisplayMode = .fill {
+        didSet {
+            guard oldValue != displayMode else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            updateVideoGravity()
+            CATransaction.commit()
+        }
+    }
 
+    /// The transformed source-image rectangle, including offscreen edges in
+    /// crop mode. Input uses its inverse transform rather than viewport ratios.
     var videoContentRect: CGRect {
-        guard imageSize.width > 0, imageSize.height > 0, !bounds.isEmpty else { return .zero }
-        return AVMakeRect(aspectRatio: imageSize, insideRect: bounds)
+        guard imageSize.width.isFinite, imageSize.height.isFinite,
+              imageSize.width > 0, imageSize.height > 0,
+              bounds.width.isFinite, bounds.height.isFinite, !bounds.isEmpty else { return .zero }
+        switch displayMode {
+        case .fill:
+            return bounds
+        case .fit:
+            return AVMakeRect(aspectRatio: imageSize, insideRect: bounds)
+        case .crop:
+            let scale = max(bounds.width / imageSize.width, bounds.height / imageSize.height)
+            let size = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+            return CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                          width: size.width, height: size.height)
+        }
     }
 
     override init(frame: CGRect) {
@@ -31,7 +54,8 @@ final class H264VideoView: UIView {
         backgroundColor = .black
         isOpaque = true
         isUserInteractionEnabled = false
-        sampleLayer.videoGravity = .resizeAspect
+        clipsToBounds = true
+        updateVideoGravity()
         sampleLayer.backgroundColor = UIColor.black.cgColor
         layer.addSublayer(sampleLayer)
     }
@@ -41,9 +65,18 @@ final class H264VideoView: UIView {
         backgroundColor = .black
         isOpaque = true
         isUserInteractionEnabled = false
-        sampleLayer.videoGravity = .resizeAspect
+        clipsToBounds = true
+        updateVideoGravity()
         sampleLayer.backgroundColor = UIColor.black.cgColor
         layer.addSublayer(sampleLayer)
+    }
+
+    private func updateVideoGravity() {
+        switch displayMode {
+        case .fill: sampleLayer.videoGravity = .resize
+        case .fit: sampleLayer.videoGravity = .resizeAspect
+        case .crop: sampleLayer.videoGravity = .resizeAspectFill
+        }
     }
 
     override func layoutSubviews() {

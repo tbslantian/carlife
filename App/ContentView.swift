@@ -36,6 +36,7 @@ struct ContentView: View {
         .onChange(of: model.snapshot.phase) { _ in updateProjectionAppearance() }
         .onChange(of: model.showDiagnostics) { _ in scheduleControlsDismissal() }
         .onChange(of: model.exportURL) { _ in scheduleControlsDismissal() }
+        .onChange(of: model.displayMode) { _ in scheduleControlsDismissal() }
         .onChange(of: scenePhase) { _ in scheduleControlsDismissal() }
         .onDisappear { cancelControlsDismissal() }
         .sheet(isPresented: $model.showDiagnostics) { diagnosticsPanel }
@@ -71,8 +72,17 @@ struct ContentView: View {
                         Circle().fill(.green).frame(width: 7, height: 7)
                         Text("已连接 CarLife").font(.headline)
                     }
-                    Text("\(model.snapshot.width) × \(model.snapshot.height) · 等比例显示")
+                    Text("\(model.snapshot.width) × \(model.snapshot.height) · \(model.displayMode.title)")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Picker("画面显示", selection: $model.displayMode) {
+                        ForEach(VideoDisplayMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("videoDisplayMode")
+                    Text(displayModeExplanation)
+                        .font(.caption).foregroundStyle(.secondary)
                     HStack(spacing: 10) {
                         Button {
                             model.back()
@@ -99,7 +109,7 @@ struct ContentView: View {
                     Button {
                         hideControls()
                     } label: {
-                        Label("收起控制 · 全屏显示", systemImage: "arrow.up.left.and.arrow.down.right")
+                        Label("收起控制", systemImage: "arrow.up.left.and.arrow.down.right")
                             .frame(maxWidth: .infinity, minHeight: 28)
                     }
                     Button(role: .destructive) {
@@ -122,6 +132,14 @@ struct ContentView: View {
     private func updateProjectionAppearance() {
         hideControls()
         if isStreaming { dismissKeyboard() }
+    }
+
+    private var displayModeExplanation: String {
+        switch model.displayMode {
+        case .fill: return "画面完整铺满屏幕；比例不同时会拉伸。"
+        case .fit: return "保持比例和全部内容；比例不同时有黑边。"
+        case .crop: return "保持比例铺满；画面边缘和按钮可能被裁切。"
+        }
     }
 
     private func dismissKeyboard() {
@@ -216,9 +234,14 @@ struct ContentView: View {
                     }
                 }
                 Picker("请求分辨率", selection: $model.resolution) {
-                    Text("1280×720 · 推荐起步").tag("1280×720")
+                    Text("自动适配 iPad").tag("自动适配 iPad")
+                    Text("1280×720 · 16:9").tag("1280×720")
                     Text("1920×1080").tag("1920×1080")
                 }.pickerStyle(.segmented).disabled(model.busy)
+                if model.resolution == "自动适配 iPad" {
+                    Text("本次将请求 \(model.selectedVideoResolution.label)，按 iPad 显示区域适配。若手机不支持此尺寸，可使用 1280×720 并铺满显示。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 HStack(spacing: 28) {
                     Toggle("连接 DATA 9440", isOn: $model.includeDataChannel)
                     Toggle("断线重试（最多 3 次）", isOn: $model.autoReconnect)
@@ -237,7 +260,7 @@ struct ContentView: View {
                     Button("诊断日志") { model.showDiagnostics = true }
                 }
                 DebugConnectionPanel(model: model)
-                Text("当前已在三星 SM-S9080 与 iPad 验证视频、点击、滑动和返回。手机需先启动原生 CarLife 服务；已连接的蓝牙设备、首次使用同意页面会影响启动。连接成功后自动全屏，点右上角悬浮按钮打开控制。画面保持原比例，音频路由与其他手机版本仍需验证。")
+                Text("当前已在三星 SM-S9080 与 iPad 验证视频、点击、滑动和返回。手机需先启动原生 CarLife 服务。默认按 iPad 比例请求视频并铺满显示；点右上角悬浮按钮可切换显示方式。音频路由与其他手机版本仍需验证。")
                     .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -252,6 +275,8 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 12) {
                 DebugConnectionPanel(model: model).padding(.horizontal)
                 Text("接收 \(model.snapshot.receivedBytes) B · 发送 \(model.snapshot.sentBytes) B · 视频包 \(model.snapshot.videoPackets) · 解码帧 \(model.snapshot.decodedFrames)")
+                    .font(.caption.monospacedDigit()).padding(.horizontal)
+                Text("请求 \(model.requestedVideoSize) · 实际 \(model.snapshot.width)×\(model.snapshot.height) · \(model.displayMode.title)")
                     .font(.caption.monospacedDigit()).padding(.horizontal)
                 Text(String(format: "收流 %.1f / 解码 %.1f FPS · 解码 P50 %.1f / P90 %.1f ms",
                             model.snapshot.video.inputFPS, model.snapshot.video.decodedFPS,

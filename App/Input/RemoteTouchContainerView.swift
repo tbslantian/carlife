@@ -13,20 +13,30 @@ struct RemoteTouchEvent: Sendable {
     let y: Int32
 }
 
-/// A single-pointer input surface around an aspect-fit video image. Touches in
-/// the black bars never begin a remote gesture; an active drag can leave the
-/// picture and remains clamped until release.
+/// A single-pointer input surface that inversely maps the selected video
+/// transform. Touches in fit-mode bars never begin a remote gesture; an active
+/// drag can leave the picture and remains clamped until release.
 @MainActor
 final class RemoteTouchContainerView: UIView {
     var onTouch: ((RemoteTouchEvent) -> Void)?
+    var onViewportChanged: ((CGSize) -> Void)?
     var streamSize = CGSize(width: 1920, height: 1080) {
         didSet { if oldValue != streamSize { releaseTouch() } }
     }
     let videoView = H264VideoView(frame: .zero)
+    var displayMode: VideoDisplayMode {
+        get { videoView.displayMode }
+        set {
+            guard newValue != videoView.displayMode else { return }
+            releaseTouch()
+            videoView.displayMode = newValue
+        }
+    }
 
     private var trackedTouch: UITouch?
     private var lastPoint: (x: Int32, y: Int32)?
     private var previousBounds: CGRect = .zero
+    private var previousViewportSize: CGSize = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -42,6 +52,7 @@ final class RemoteTouchContainerView: UIView {
         backgroundColor = .black
         isMultipleTouchEnabled = false
         isExclusiveTouch = true
+        clipsToBounds = true
         addSubview(videoView)
     }
 
@@ -49,6 +60,12 @@ final class RemoteTouchContainerView: UIView {
         super.layoutSubviews()
         if bounds != previousBounds { releaseTouch(); previousBounds = bounds }
         videoView.frame = bounds
+        let size = bounds.size
+        if size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+           size != previousViewportSize {
+            previousViewportSize = size
+            onViewportChanged?(size)
+        }
     }
 
     override func didMoveToWindow() {
@@ -110,7 +127,7 @@ final class RemoteTouchContainerView: UIView {
         guard rect.width > 0, rect.height > 0, width.isFinite, height.isFinite,
               width >= 1, height >= 1, width <= CGFloat(Int32.max), height <= CGFloat(Int32.max),
               point.x.isFinite, point.y.isFinite else { return nil }
-        guard !mustBeInside || rect.contains(point) else { return nil }
+        guard !mustBeInside || (bounds.contains(point) && rect.contains(point)) else { return nil }
         let normalizedX = min(1, max(0, (point.x - rect.minX) / rect.width))
         let normalizedY = min(1, max(0, (point.y - rect.minY) / rect.height))
         return (Int32((normalizedX * (width - 1)).rounded()),

@@ -12,7 +12,15 @@ final class ReceiverModel: ObservableObject {
     }
     @Published var includeDataChannel = false { didSet { publishDebugSnapshot() } }
     @Published var autoReconnect = false { didSet { publishDebugSnapshot() } }
-    @Published var resolution = "1280×720" { didSet { publishDebugSnapshot() } }
+    @Published var resolution = "自动适配 iPad" { didSet { publishDebugSnapshot() } }
+    @Published var displayMode: VideoDisplayMode = .fill {
+        didSet {
+            projectionView.displayMode = displayMode
+            publishDebugSnapshot()
+        }
+    }
+    @Published private(set) var viewportSize: CGSize = .zero
+    @Published private(set) var requestedVideoSize = ""
     @Published private(set) var snapshot = ReceiverSnapshot()
     @Published private(set) var logs: [String] = []
     @Published private(set) var candidates: [String] = []
@@ -44,6 +52,17 @@ final class ReceiverModel: ObservableObject {
     init() {
         phoneIP = UserDefaults.standard.string(forKey: "phoneIP") ?? ""
         projectionView.streamSize = CGSize(width: 1280, height: 720)
+        projectionView.displayMode = displayMode
+        projectionView.onViewportChanged = { [weak self] size in
+            // Layout may be part of a SwiftUI update. Publish on the next turn
+            // and discard superseded geometry rather than mutating its state.
+            DispatchQueue.main.async {
+                guard let self, self.projectionView.bounds.size == size,
+                      size != self.viewportSize else { return }
+                self.viewportSize = size
+                self.publishDebugSnapshot()
+            }
+        }
         projectionView.onTouch = { [weak self] in self?.engine.sendTouch($0) }
         projectionView.videoView.onSubmittedFrame = { [weak self] in self?.submittedDisplayFrames += 1 }
         projectionView.videoView.onReplacedFrame = { [weak self] in self?.replacedDisplayFrames += 1 }
@@ -58,6 +77,9 @@ final class ReceiverModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.snapshot = update
+                if update.requestedWidth > 0, update.requestedHeight > 0 {
+                    self.requestedVideoSize = "\(update.requestedWidth)×\(update.requestedHeight)"
+                }
                 self.updateIdleTimer()
                 if update.logicalWidth > 0, update.logicalHeight > 0 {
                     self.projectionView.streamSize = CGSize(width: update.logicalWidth, height: update.logicalHeight)
@@ -124,13 +146,28 @@ final class ReceiverModel: ObservableObject {
         submittedDisplayFrames = 0
         replacedDisplayFrames = 0
         displayRecoveries = 0
-        let size: (Int32, Int32) = resolution == "1920×1080" ? (1920, 1080) : (1280, 720)
-        projectionView.streamSize = CGSize(width: Int(size.0), height: Int(size.1))
+        let size = selectedVideoResolution
+        requestedVideoSize = size.label
+        record("请求画面 \(size.label)；显示模式：\(displayMode.title)")
+        projectionView.streamSize = CGSize(width: Int(size.width), height: Int(size.height))
         snapshot = ReceiverSnapshot(phase: .connecting, message: "准备连接")
         updateIdleTimer()
         publishDebugSnapshot()
-        engine.connect(ReceiverConfiguration(host: host, width: size.0, height: size.1, fps: 30,
-                                             includeDataChannel: includeDataChannel, reconnect: autoReconnect))
+        engine.connect(ReceiverConfiguration(host: host, width: size.width, height: size.height, fps: 30,
+                                             includeDataChannel: includeDataChannel, reconnect: autoReconnect,
+                                             fallbackToStandardVideo: resolution == "自动适配 iPad"))
+    }
+
+    var selectedVideoResolution: ProjectionResolution {
+        switch resolution {
+        case "1920×1080": return ProjectionResolution(width: 1920, height: 1080)
+        case "1280×720": return ProjectionResolution(width: 1280, height: 720)
+        default:
+            let bounds = projectionView.bounds.size
+            let size = bounds.width > 0 && bounds.height > 0
+                ? bounds : (projectionView.window?.bounds.size ?? UIScreen.main.bounds.size)
+            return ProjectionResolution.adaptive(to: size)
+        }
     }
 
     func disconnect() {
@@ -203,6 +240,13 @@ final class ReceiverModel: ObservableObject {
             "systemVersion": UIDevice.current.systemVersion,
             "phase": snapshot.phase.rawValue, "message": snapshot.message,
             "phoneIP": phoneIP, "requestedResolution": resolution,
+            "requestedVideoSize": requestedVideoSize,
+            "displayMode": displayMode.rawValue,
+            "viewport": ["width": Double(viewportSize.width), "height": Double(viewportSize.height)],
+            "videoContentRect": ["x": Double(projectionView.videoView.videoContentRect.minX),
+                "y": Double(projectionView.videoView.videoContentRect.minY),
+                "width": Double(projectionView.videoView.videoContentRect.width),
+                "height": Double(projectionView.videoView.videoContentRect.height)],
             "includeDataChannel": includeDataChannel, "autoReconnect": autoReconnect,
             "receivedBytes": snapshot.receivedBytes, "sentBytes": snapshot.sentBytes,
             "videoPackets": snapshot.videoPackets, "decodedFrames": snapshot.decodedFrames,
