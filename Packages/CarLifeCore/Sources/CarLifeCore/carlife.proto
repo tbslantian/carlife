@@ -1,0 +1,79 @@
+// Wire-compatible subset of Baidu's public CarLife proto2 definitions.
+// Source: fgrcwp/apollo-DuerOS @ fddb0be12a24b501bee435a56be3f564a158fd39
+// CarLife-Android-Vehicle-V2.0/carlife-sdk/src/main/proto/
+// Copyright 2017-2018 The Baidu Authors. Licensed under Apache-2.0.
+// Message names are shortened; field numbers, types and requiredness are retained.
+syntax = "proto2";
+package carlife;
+option swift_prefix = "CL";
+
+message ProtocolVersion {
+  required int32 majorVersion = 1;
+  required int32 minorVersion = 2;
+}
+message ProtocolVersionMatchStatus {
+  required int32 matchStatus = 1;
+  optional int32 carlifeProtocolVersion = 2;
+}
+message DeviceInfo {
+  optional string os = 1;
+  optional string board = 2;
+  optional string bootloader = 3;
+  optional string brand = 4;
+  optional string cpu_abi = 5;
+  optional string cpu_abi2 = 6;
+  optional string device = 7;
+  optional string display = 8;
+  optional string fingerprint = 9;
+  optional string hardware = 10;
+  optional string host = 11;
+  optional string cid = 12;
+  optional string manufacturer = 13;
+  optional string model = 14;
+  optional string product = 15;
+  optional string serial = 16;
+  optional string codename = 17;
+  optional string incremental = 18;
+  optional string release = 19;
+  optional string sdk = 20;
+  optional int32 sdk_int = 21;
+  optional string token = 22;
+  optional string btaddress = 23;
+  optional string carlifeversion = 24;
+}
+message StatisticsInfo {
+  required string cuid = 1;
+  required string versionName = 2;
+  required int32 versionCode = 3;
+  required string channel = 4;
+  required int32 connectCount = 5;
+  required int32 connectSuccessCount = 6;
+  required int32 connectTime = 7;
+  optional string crashLog = 8;
+}
+message VideoEncoderInfo {
+  required int32 width = 1;
+  required int32 height = 2;
+  required int32 frameRate = 3;
+}
+message TouchAction {
+  required int32 action = 1;
+  required int32 x = 2;
+  required int32 y = 3;
+  optional int32 pointerx = 4;
+  optional int32 pointery = 5;
+}
+message CarHardKeyCode {
+  required int32 keycode = 1;
+}
+message FeatureConfig {
+  required string key = 1;
+  required int32 value = 2;
+}
+message FeatureConfigList {
+  required int32 cnt = 1;
+  repeated FeatureConfig featureConfig = 2;
+  optional bool huBtAudioSupport = 3;
+  optional string huBtName = 4;
+  optional string huBtMAC = 5;
+}

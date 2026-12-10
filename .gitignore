@@ -1,0 +1,45 @@
+# Local reference checkouts and research captures
+.research/
+.tools/
+
+# macOS / Xcode local state
+.DS_Store
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+*.moved-aside
+
+# Swift Package Manager build output
+.build/
+.build-tools/
+.swiftpm/
+
+# Generated handoff archives
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Signing credentials and exported archives
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+*.ipa
+*.xcarchive/
+ExportOptions.local.plist
+
+# Local device traces may contain personal information
+captures/
+*-diagnostic.json
+*-report.json
+phone-before.json
+phone-wireless.json
+*.pcap
+*.pcapng
+*.har

@@ -1,0 +1,289 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		DCE31D9D8252704B31656579 = {
+			isa = PBXBuildFile;
+			fileRef = 444CD1B4CA31B8EF73C070EF;
+		};
+		444CD1B4CA31B8EF73C070EF = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "CarLifePadApp.swift";
+			sourceTree = "<group>";
+		};
+		70BEB818D8D8928FDB4384FB = {
+			isa = PBXBuildFile;
+			fileRef = 9138206492D2EEB71F7F129A;
+		};
+		9138206492D2EEB71F7F129A = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "ContentView.swift";
+			sourceTree = "<group>";
+		};
+		234E794A80DAF7F3EDCD8669 = {
+			isa = PBXBuildFile;
+			fileRef = C6AD7F6E0A8B70B34F06920D;
+		};
+		C6AD7F6E0A8B70B34F06920D = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Diagnostics/DebugConnectionPanel.swift";
+			sourceTree = "<group>";
+		};
+		596FBF8B8B9FEB682AAE4978 = {
+			isa = PBXBuildFile;
+			fileRef = 34F23ED7387E00EFAD8FEC89;
+		};
+		34F23ED7387E00EFAD8FEC89 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Diagnostics/DebugHTTPProtocol.swift";
+			sourceTree = "<group>";
+		};
+		9CAA985096E28199C3972EC4 = {
+			isa = PBXBuildFile;
+			fileRef = 45934ECEE16CF300F786B56F;
+		};
+		45934ECEE16CF300F786B56F = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Diagnostics/DebugHTTPServer.swift";
+			sourceTree = "<group>";
+		};
+		65703A04BE598CFE553B4F7C = {
+			isa = PBXBuildFile;
+			fileRef = 42BA1F4CA8C987DB16B9933C;
+		};
+		42BA1F4CA8C987DB16B9933C = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Diagnostics/DiagnosticLog.swift";
+			sourceTree = "<group>";
+		};
+		FFED7737933D22420A1D76F6 = {
+			isa = PBXBuildFile;
+			fileRef = 6B816E59176E352339F8636F;
+		};
+		6B816E59176E352339F8636F = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Input/RemoteTouchContainerView.swift";
+			sourceTree = "<group>";
+		};
+		CFC0F870418BA8564805358C = {
+			isa = PBXBuildFile;
+			fileRef = 29043DCF03FB6EDEE4B661D4;
+		};
+		29043DCF03FB6EDEE4B661D4 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "LatestFrameMailbox.swift";
+			sourceTree = "<group>";
+		};
+		C8A18F5D8C91C12D39B6FA32 = {
+			isa = PBXBuildFile;
+			fileRef = 16D30906BB956CB154D07548;
+		};
+		16D30906BB956CB154D07548 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Media/AnnexBAccessUnit.swift";
+			sourceTree = "<group>";
+		};
+		10F03296FE5ABEC0445B4F46 = {
+			isa = PBXBuildFile;
+			fileRef = 57C3F8C752AF87AC0B89440E;
+		};
+		57C3F8C752AF87AC0B89440E = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Media/H264Decoder.swift";
+			sourceTree = "<group>";
+		};
+		B9C869BE083E7D0D6CAB949E = {
+			isa = PBXBuildFile;
+			fileRef = 9A7BC205E8B002FA4DB8D655;
+		};
+		9A7BC205E8B002FA4DB8D655 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Media/H264VideoView.swift";
+			sourceTree = "<group>";
+		};
+		7896A8D633C2BF115682D18D = {
+			isa = PBXBuildFile;
+			fileRef = F88A1B412337631A40EE498B;
+		};
+		F88A1B412337631A40EE498B = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Networking/LocalNetworkInfo.swift";
+			sourceTree = "<group>";
+		};
+		FA85064D25B22323ADF33355 = {
+			isa = PBXBuildFile;
+			fileRef = B93251C6265A1D6B054847DA;
+		};
+		B93251C6265A1D6B054847DA = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Networking/TCPChannelClient.swift";
+			sourceTree = "<group>";
+		};
+		DB8768F2AB505247242C0F70 = {
+			isa = PBXBuildFile;
+			fileRef = D7F66FB59B705EBCE40783C3;
+		};
+		D7F66FB59B705EBCE40783C3 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Networking/UDPDiscovery.swift";
+			sourceTree = "<group>";
+		};
+		4F3450488BD8341F44412F94 = {
+			isa = PBXBuildFile;
+			fileRef = 1FA7B065DEBB7BD6C1D53F52;
+		};
+		1FA7B065DEBB7BD6C1D53F52 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "ReceiverEngine.swift";
+			sourceTree = "<group>";
+		};
+		AD1D8937607A64155F77760E = {
+			isa = PBXBuildFile;
+			fileRef = 86D86A6C956CAECF9A9BC049;
+		};
+		86D86A6C956CAECF9A9BC049 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "ReceiverModel.swift";
+			sourceTree = "<group>";
+		};
+		534381BF17B5C33442542C73 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = "Info.plist";
+			sourceTree = "<group>";
+		};
+		2F74B512075641B12B2E08C4 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = "CarLifePad.app";
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		2C60BDDB1B88993DF37EAB67 = {
+			isa = PBXBuildFile;
+			productRef = E2EA5796E51323411BCE7BFE;
+		};
+		6EDB3F28F3A549BD1E252B7B = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (DCE31D9D8252704B31656579, 70BEB818D8D8928FDB4384FB, 234E794A80DAF7F3EDCD8669, 596FBF8B8B9FEB682AAE4978, 9CAA985096E28199C3972EC4, 65703A04BE598CFE553B4F7C, FFED7737933D22420A1D76F6, CFC0F870418BA8564805358C, C8A18F5D8C91C12D39B6FA32, 10F03296FE5ABEC0445B4F46, B9C869BE083E7D0D6CAB949E, 7896A8D633C2BF115682D18D, FA85064D25B22323ADF33355, DB8768F2AB505247242C0F70, 4F3450488BD8341F44412F94, AD1D8937607A64155F77760E,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A6585352EF50A6522637FC59 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (2C60BDDB1B88993DF37EAB67,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1C334F65448B87D4698CCA9B = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D24A6F66813C316C4D3E7675 = {
+			isa = PBXGroup;
+			children = (0371E04C69C65DD616A9F2BA, 344F42C7FECA78A02B7CD7E9,);
+			sourceTree = "<group>";
+		};
+		0371E04C69C65DD616A9F2BA = {
+			isa = PBXGroup;
+			children = (444CD1B4CA31B8EF73C070EF, 9138206492D2EEB71F7F129A, C6AD7F6E0A8B70B34F06920D, 34F23ED7387E00EFAD8FEC89, 45934ECEE16CF300F786B56F, 42BA1F4CA8C987DB16B9933C, 6B816E59176E352339F8636F, 29043DCF03FB6EDEE4B661D4, 16D30906BB956CB154D07548, 57C3F8C752AF87AC0B89440E, 9A7BC205E8B002FA4DB8D655, F88A1B412337631A40EE498B, B93251C6265A1D6B054847DA, D7F66FB59B705EBCE40783C3, 1FA7B065DEBB7BD6C1D53F52, 86D86A6C956CAECF9A9BC049, 534381BF17B5C33442542C73,);
+			path = "App";
+			sourceTree = "<group>";
+		};
+		344F42C7FECA78A02B7CD7E9 = {
+			isa = PBXGroup;
+			children = (2F74B512075641B12B2E08C4,);
+			name = "Products";
+			sourceTree = "<group>";
+		};
+		983CCEE5169071999459C550 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0B8338210071A044B6832769;
+			buildPhases = (6EDB3F28F3A549BD1E252B7B, A6585352EF50A6522637FC59, 1C334F65448B87D4698CCA9B,);
+			buildRules = ();
+			dependencies = ();
+			name = "CarLifePad";
+			packageProductDependencies = (E2EA5796E51323411BCE7BFE,);
+			productName = "CarLifePad";
+			productReference = 2F74B512075641B12B2E08C4;
+			productType = "com.apple.product-type.application";
+		};
+		A8594E912510064EEAAA085E = {
+			isa = PBXProject;
+			attributes = { BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 1500; LastUpgradeCheck = 1500; TargetAttributes = { 983CCEE5169071999459C550 = { CreatedOnToolsVersion = 15.0; }; }; };
+			buildConfigurationList = 1A81A4B029952B8F72C297DE;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "en";
+			hasScannedForEncodings = 0;
+			knownRegions = ("en", "Base",);
+			mainGroup = D24A6F66813C316C4D3E7675;
+			packageReferences = (B242D7AF92536E2D6058406F,);
+			productRefGroup = 344F42C7FECA78A02B7CD7E9;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (983CCEE5169071999459C550,);
+		};
+		B242D7AF92536E2D6058406F = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "Packages/CarLifeCore";
+		};
+		E2EA5796E51323411BCE7BFE = {
+			isa = XCSwiftPackageProductDependency;
+			package = B242D7AF92536E2D6058406F;
+			productName = "CarLifeCore";
+		};
+		C65D8615BDA07CE3D4ACA083 = {
+			isa = XCBuildConfiguration;
+			buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; CLANG_WARN_DOCUMENTATION_COMMENTS = YES; COPY_PHASE_STRIP = NO; DEBUG_INFORMATION_FORMAT = "dwarf"; ENABLE_STRICT_OBJC_MSGSEND = YES; ENABLE_TESTABILITY = YES; GCC_C_LANGUAGE_STANDARD = "gnu17"; GCC_NO_COMMON_BLOCKS = YES; GCC_OPTIMIZATION_LEVEL = 0; IPHONEOS_DEPLOYMENT_TARGET = 16.0; ONLY_ACTIVE_ARCH = YES; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; };
+			name = "Debug";
+		};
+		FC9FF15187A7E21CE11B8643 = {
+			isa = XCBuildConfiguration;
+			buildSettings = { CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 3; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = "App/Info.plist"; IPHONEOS_DEPLOYMENT_TARGET = 16.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",); MARKETING_VERSION = 0.2.0; PRODUCT_BUNDLE_IDENTIFIER = "org.carlifepad.receiver"; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "2"; };
+			name = "Debug";
+		};
+		C79F68B2CA372E64E68E44EF = {
+			isa = XCBuildConfiguration;
+			buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; CLANG_WARN_DOCUMENTATION_COMMENTS = YES; COPY_PHASE_STRIP = YES; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; ENABLE_STRICT_OBJC_MSGSEND = YES; GCC_C_LANGUAGE_STANDARD = "gnu17"; GCC_NO_COMMON_BLOCKS = YES; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; };
+			name = "Release";
+		};
+		AB148A85C5E9DBF77B97B5D4 = {
+			isa = XCBuildConfiguration;
+			buildSettings = { CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 3; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = "App/Info.plist"; IPHONEOS_DEPLOYMENT_TARGET = 16.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",); MARKETING_VERSION = 0.2.0; PRODUCT_BUNDLE_IDENTIFIER = "org.carlifepad.receiver"; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_OPTIMIZATION_LEVEL = "-O"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "2"; };
+			name = "Release";
+		};
+		1A81A4B029952B8F72C297DE = {
+			isa = XCConfigurationList;
+			buildConfigurations = (C65D8615BDA07CE3D4ACA083, C79F68B2CA372E64E68E44EF,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Release";
+		};
+		0B8338210071A044B6832769 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (FC9FF15187A7E21CE11B8643, AB148A85C5E9DBF77B97B5D4,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Release";
+		};
+	};
+	rootObject = A8594E912510064EEAAA085E;
+}

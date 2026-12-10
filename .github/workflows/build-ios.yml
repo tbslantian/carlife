@@ -1,0 +1,106 @@
+name: Build unsigned iPad IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Archive CarLifePad
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Record build environment
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          {
+            printf 'Commit: %s\nRunner: %s\n' "$GITHUB_SHA" "$RUNNER_OS"
+            sw_vers
+            xcodebuild -version
+          } 2>&1 | tee build/build.log
+
+      - name: Resolve Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project CarLifePad.xcodeproj \
+            -scheme CarLifePad \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
+            2>&1 | tee -a build/build.log
+
+      - name: Archive unsigned iOS app
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project CarLifePad.xcodeproj \
+            -scheme CarLifePad \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/CarLifePad.xcarchive" \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            2>&1 | tee -a build/build.log
+
+      - name: Package unsigned IPA and checksum
+        run: |
+          set -euo pipefail
+          {
+            app='build/CarLifePad.xcarchive/Products/Applications/CarLifePad.app'
+            if [[ ! -d "$app" ]]; then
+              printf 'Archive is missing CarLifePad.app\n' >&2
+              exit 1
+            fi
+            mkdir -p build/ipa/Payload
+            ditto "$app" build/ipa/Payload/CarLifePad.app
+            (
+              cd build/ipa
+              ditto -c -k --sequesterRsrc --keepParent Payload ../CarLifePad-unsigned.ipa
+            )
+            (
+              cd build
+              shasum -a 256 CarLifePad-unsigned.ipa > CarLifePad-unsigned.ipa.sha256
+              cat CarLifePad-unsigned.ipa.sha256
+            )
+          } 2>&1 | tee -a build/build.log
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: CarLifePad-unsigned-ipa
+          path: |
+            build/CarLifePad-unsigned.ipa
+            build/CarLifePad-unsigned.ipa.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload build log even on failure
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: CarLifePad-build-log
+          path: build/build.log
+          if-no-files-found: warn
+          retention-days: 14

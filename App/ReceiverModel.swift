@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import SwiftUI
+import UIKit
+
+@MainActor
+final class ReceiverModel: ObservableObject {
+    @Published var phoneIP: String {
+        didSet {
+            UserDefaults.standard.set(phoneIP, forKey: "phoneIP")
+            publishDebugSnapshot()
+        }
+    }
+    @Published var includeDataChannel = false { didSet { publishDebugSnapshot() } }
+    @Published var autoReconnect = false { didSet { publishDebugSnapshot() } }
+    @Published var resolution = "1280×720" { didSet { publishDebugSnapshot() } }
+    @Published private(set) var snapshot = ReceiverSnapshot()
+    @Published private(set) var logs: [String] = []
+    @Published private(set) var candidates: [String] = []
+    @Published private(set) var isDiscovering = false
+    @Published private(set) var localAddresses: [LocalIPv4Address] = []
+    @Published private(set) var debugState = DebugServerState()
+    @Published var exportURL: URL?
+    @Published var exportError: String?
+    @Published var showDiagnostics = false
+
+    let projectionView = RemoteTouchContainerView(frame: .zero)
+    private let engine = ReceiverEngine()
+    private let diagnostics = DiagnosticLog()
+    private let mailbox = LatestFrameMailbox()
+    private let debugServer = DebugHTTPServer()
+    private var backgrounded = false
+
+    var busy: Bool {
+        [.connecting, .handshaking, .streaming, .retrying].contains(snapshot.phase)
+    }
+
+    var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+    }
+
+    init() {
+        phoneIP = UserDefaults.standard.string(forKey: "phoneIP") ?? ""
+        projectionView.streamSize = CGSize(width: 1280, height: 720)
+        projectionView.onTouch = { [weak self] in self?.engine.sendTouch($0) }
+        mailbox.onFrame = { [weak self] frame in self?.projectionView.display(frame) }
+        engine.onFrame = { [weak mailbox] in mailbox?.submit($0) }
+        engine.onSnapshot = { [weak self] update in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.snapshot = update
+                self.updateIdleTimer()
+                if update.logicalWidth > 0, update.logicalHeight > 0 {
+                    self.projectionView.streamSize = CGSize(width: update.logicalWidth, height: update.logicalHeight)
+                }
+                self.publishDebugSnapshot()
+            }
+        }
+        engine.onLog = { [weak self, diagnostics] text in
+            diagnostics.append(text)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.appendVisibleLog(text)
+            }
+        }
+        engine.onReset = { [weak self, mailbox] in
+            mailbox.clear()
+            DispatchQueue.main.async { self?.projectionView.reset() }
+        }
+        engine.onDiscovered = { [weak self] address in
+            DispatchQueue.main.async {
+                guard let self, !self.candidates.contains(address) else { return }
+                self.candidates.append(address)
+                if self.phoneIP.isEmpty { self.phoneIP = address }
+                self.publishDebugSnapshot()
+            }
+        }
+        engine.onDiscoveryActiveChanged = { [weak self] active in
+            DispatchQueue.main.async {
+                self?.isDiscovering = active
+                self?.publishDebugSnapshot()
+            }
+        }
+        debugServer.onStateChanged = { [weak self] state in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.debugState = state
+                self.updateIdleTimer()
+                self.publishDebugSnapshot()
+            }
+        }
+        record("CarLifePad \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))；\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+        refreshNetworkInfo()
+    }
+
+    func connect() {
+        guard !busy else { return }
+        let host = phoneIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.validIPv4(host) else {
+            snapshot.phase = .failed
+            snapshot.message = "请填写手机的 IPv4 地址，例如热点网络的网关地址；不是 iPad 自己的 IP。"
+            return
+        }
+        refreshNetworkInfo()
+        #if !targetEnvironment(simulator)
+        guard !localAddresses.contains(where: { $0.address == host }) else {
+            snapshot.phase = .failed
+            snapshot.message = "\(host) 是 iPad 自己的地址。连接手机热点时，请核对 Wi-Fi 详情的“路由器”地址。"
+            record(snapshot.message)
+            return
+        }
+        #endif
+        phoneIP = host
+        let size: (Int32, Int32) = resolution == "1920×1080" ? (1920, 1080) : (1280, 720)
+        projectionView.streamSize = CGSize(width: Int(size.0), height: Int(size.1))
+        snapshot = ReceiverSnapshot(phase: .connecting, message: "准备连接")
+        updateIdleTimer()
+        publishDebugSnapshot()
+        engine.connect(ReceiverConfiguration(host: host, width: size.0, height: size.1, fps: 30,
+                                             includeDataChannel: includeDataChannel, reconnect: autoReconnect))
+    }
+
+    func disconnect() {
+        // Release a held pointer before stopping the session.
+        projectionView.reset()
+        engine.disconnect()
+        mailbox.clear()
+        updateIdleTimer()
+    }
+
+    func discover() {
+        guard !busy, !isDiscovering else { return }
+        candidates.removeAll()
+        refreshNetworkInfo()
+        isDiscovering = true
+        engine.discover()
+    }
+    func stopDiscovery() { engine.stopDiscovery() }
+
+    func refreshNetworkInfo() {
+        localAddresses = LocalNetworkInfo.addresses()
+        let addresses = localAddresses.map { "\($0.interface)=\($0.address)" }.joined(separator: ", ")
+        record("iPad 本机 IPv4：\(addresses.isEmpty ? "未取得活动地址" : addresses)；以上地址不要填为手机 IP")
+    }
+
+    private func record(_ text: String) {
+        diagnostics.append(text)
+        appendVisibleLog(text)
+    }
+
+    private func appendVisibleLog(_ text: String) {
+        logs.append(text)
+        if logs.count > 250 { logs.removeFirst(logs.count - 250) }
+        debugServer.appendLog(text)
+        publishDebugSnapshot()
+    }
+
+    var debugAddresses: [String] {
+        guard let port = debugState.port, debugState.isRunning else { return [] }
+        return localAddresses.map { "http://\($0.address):\(port)/" }
+    }
+
+    func startDebugServer() {
+        guard !backgrounded, !debugState.isRunning, !debugState.isStarting else { return }
+        refreshNetworkInfo()
+        debugState = DebugServerState(isStarting: true, message: "正在启动调试接口…")
+        debugServer.start()
+        publishDebugSnapshot()
+    }
+
+    func stopDebugServer() { debugServer.stop() }
+
+    func copyDebugAddress(_ address: String) {
+        guard let token = debugState.token else { return }
+        // Fragment is consumed by the dashboard, never included in the HTTP URL.
+        UIPasteboard.general.string = address + "#token=" + token
+    }
+
+    func copyDebugToken() { UIPasteboard.general.string = debugState.token }
+
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = (busy || debugState.isRunning || debugState.isStarting) && !backgrounded
+    }
+
+    private func publishDebugSnapshot() {
+        // No access token, raw media, device identifiers or payloads in this API.
+        debugServer.update(snapshot: [
+            "appVersion": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
+            "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?",
+            "systemVersion": UIDevice.current.systemVersion,
+            "phase": snapshot.phase.rawValue, "message": snapshot.message,
+            "phoneIP": phoneIP, "requestedResolution": resolution,
+            "includeDataChannel": includeDataChannel, "autoReconnect": autoReconnect,
+            "receivedBytes": snapshot.receivedBytes, "sentBytes": snapshot.sentBytes,
+            "videoPackets": snapshot.videoPackets, "decodedFrames": snapshot.decodedFrames,
+            "width": snapshot.width, "height": snapshot.height,
+            "logicalWidth": snapshot.logicalWidth, "logicalHeight": snapshot.logicalHeight,
+            "retry": snapshot.retry, "isDiscovering": isDiscovering,
+            "channels": snapshot.channels,
+            "foreground": !backgrounded, "candidates": candidates,
+            "localAddresses": localAddresses.map { ["interface": $0.interface, "address": $0.address] }
+        ])
+    }
+    func home() { engine.sendKey(1) }
+    func back() { engine.sendKey(14) }
+
+    func sceneChanged(_ phase: ScenePhase) {
+        backgrounded = phase != .active
+        if phase == .background {
+            debugServer.stop()
+            projectionView.reset()
+            if busy {
+                engine.disconnect(reason: "应用已进入后台；返回后请重新连接")
+            } else {
+                // Preserve the last connection error while checking Wi-Fi settings.
+                engine.stopDiscovery()
+            }
+            mailbox.clear()
+            UIApplication.shared.isIdleTimerDisabled = false
+        } else if phase == .active {
+            updateIdleTimer()
+            refreshNetworkInfo()
+        }
+        publishDebugSnapshot()
+    }
+
+    func exportLogs() {
+        diagnostics.export { [weak self] result in
+            switch result {
+            case .success(let url): self?.exportURL = url
+            case .failure(let error): self?.exportError = error.localizedDescription
+            }
+        }
+    }
+
+    static func validIPv4(_ text: String) -> Bool {
+        let pieces = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard pieces.count == 4 else { return false }
+        let values = pieces.compactMap { piece -> UInt8? in
+            guard !piece.isEmpty, piece.allSatisfy({ $0 >= "0" && $0 <= "9" }) else { return nil }
+            return UInt8(piece)
+        }
+        guard values.count == 4 else { return false }
+        // Unicast only; loopback is allowed for the simulator's mock phone.
+        return values[0] > 0 && values[0] < 224 && values != [255, 255, 255, 255]
+    }
+}
